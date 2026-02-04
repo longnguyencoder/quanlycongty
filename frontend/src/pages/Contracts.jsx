@@ -1,0 +1,962 @@
+import React, { useEffect, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
+import client from '../api/client';
+import { encodeId } from '../utils/idHash';
+import {
+    Plus,
+    FileText,
+    Search,
+    Calendar,
+    DollarSign,
+    User,
+    Briefcase,
+    Download,
+    Eye,
+    Trash2,
+    CheckCircle,
+    XCircle,
+    Paperclip,
+    Filter,
+    Edit,
+    CreditCard,
+    Settings,
+    ChevronLeft,
+    ChevronRight,
+    Loader2,
+    Upload,
+    FileSpreadsheet
+} from 'lucide-react';
+import { useAuth } from '../contexts/AuthContext';
+
+const getAbsoluteUrl = (path) => {
+    if (!path) return '';
+    if (path.startsWith('http')) return path;
+    const baseUrl = window.location.origin;
+    // Remove double slashes
+    const cleanPath = path.startsWith('/') ? path : `/${path}`;
+    return `${baseUrl}${cleanPath}`;
+};
+
+const Contracts = () => {
+    const navigate = useNavigate();
+    const { user } = useAuth();
+    const [contracts, setContracts] = useState([]);
+    const [laborers, setLaborers] = useState([]);
+    const [customers, setCustomers] = useState([]);
+    const [activeTab, setActiveTab] = useState('CUSTOMER'); // 'CUSTOMER' or 'LABORER'
+    const [loading, setLoading] = useState(true);
+    const [showModal, setShowModal] = useState(false);
+    const [selectedFile, setSelectedFile] = useState(null);
+    const [searchTerm, setSearchTerm] = useState('');
+    const [editingId, setEditingId] = useState(null);
+    const [showPaymentModal, setShowPaymentModal] = useState(false);
+    const [selectedContractForPayment, setSelectedContractForPayment] = useState(null);
+    const [paymentFormData, setPaymentFormData] = useState({
+        amount: '',
+        description: ''
+    });
+
+    // Contract Template Logic
+    const [showTemplateModal, setShowTemplateModal] = useState(false);
+    const [templates, setTemplates] = useState([]);
+    const [selectedTemplate, setSelectedTemplate] = useState(null);
+    const [selectedContractForTemplate, setSelectedContractForTemplate] = useState(null);
+    const [generating, setGenerating] = useState(false);
+    const [totalContracts, setTotalContracts] = useState(0);
+    const [currentPage, setCurrentPage] = useState(1);
+    const [debouncedSearchTerm, setDebouncedSearchTerm] = useState('');
+    const PAGE_SIZE = 10;
+    const [isExporting, setIsExporting] = useState(false);
+    const [isImporting, setIsImporting] = useState(false);
+
+    const isAdmin = user?.role === 'SUPER_ADMIN' || user?.role === 'ADMIN';
+    const [users, setUsers] = useState([]);
+    const [selectedCreator, setSelectedCreator] = useState('');
+
+    const handleOpenTemplateModal = async (contract) => {
+        setSelectedContractForTemplate(contract);
+        setShowTemplateModal(true);
+        // Fetch templates if empty
+        if (templates.length === 0) {
+            try {
+                const res = await client.get('/templates/');
+                setTemplates(res.data);
+                if (res.data.length > 0) setSelectedTemplate(res.data[0].id);
+            } catch (err) {
+                console.error("Failed to fetch templates", err);
+            }
+        }
+    };
+
+    const handleGenerateContract = async () => {
+        if (!selectedTemplate || !selectedContractForTemplate) return;
+        try {
+            setGenerating(true);
+            const res = await client.post(`/templates/${selectedTemplate}/generate/${selectedContractForTemplate.id}`);
+
+            // Download file
+            const link = document.createElement('a');
+            link.href = getAbsoluteUrl(res.data.url); // Ensure full URL
+            link.setAttribute('download', 'Contract.docx');
+            document.body.appendChild(link);
+            link.click();
+            link.remove();
+
+            setShowTemplateModal(false);
+        } catch (error) {
+            console.error("Generation failed", error);
+            alert("Tạo hợp đồng thất bại. Vui lòng kiểm tra lại server.");
+        } finally {
+            setGenerating(false);
+        }
+    };
+
+    // Form State
+    const [formData, setFormData] = useState({
+        code: '',
+        name: '',
+        type: 'CUSTOMER',
+        laborer_id: '',
+        customer_id: '',
+        start_date: '',
+        end_date: '',
+        value: '',
+        terms: '',
+        status: 'ACTIVE',
+        contract_date: ''
+    });
+
+    useEffect(() => {
+        const handler = setTimeout(() => {
+            setDebouncedSearchTerm(searchTerm);
+        }, 500);
+        return () => clearTimeout(handler);
+    }, [searchTerm]);
+
+    // Auto-generate Contract Name
+    useEffect(() => {
+        if (!formData.code) {
+            // Wait for code
+            return;
+        }
+
+        const customer = customers.find(c => c.id == formData.customer_id);
+        const laborer = laborers.find(l => l.id == formData.laborer_id);
+
+        let generatedName = `${formData.code}`;
+
+        if (customer) {
+            generatedName += ` - ${customer.name}`;
+            if (customer.manager_name) generatedName += ` - ${customer.manager_name}`;
+        }
+
+        if (laborer) {
+            generatedName += ` - ${laborer.name}`;
+            if (laborer.manager_name) generatedName += ` - ${laborer.manager_name}`;
+        }
+
+        setFormData(prev => ({ ...prev, name: generatedName }));
+
+    }, [formData.code, formData.customer_id, formData.laborer_id, customers, laborers]);
+
+    useEffect(() => {
+        fetchContracts();
+    }, [activeTab, currentPage, debouncedSearchTerm, selectedCreator]);
+
+    useEffect(() => {
+        fetchResources();
+    }, []);
+
+    useEffect(() => {
+        if (isAdmin) {
+            fetchUsers();
+        }
+    }, [isAdmin]);
+
+    const fetchContracts = async () => {
+        setLoading(true);
+        try {
+            const offset = (currentPage - 1) * PAGE_SIZE;
+            const { data } = await client.get('/contracts/', {
+                params: {
+                    type: activeTab,
+                    offset,
+                    limit: PAGE_SIZE,
+                    search: debouncedSearchTerm || undefined,
+                    created_by: selectedCreator || undefined
+                }
+            });
+            setContracts(data.items);
+            setTotalContracts(data.total);
+        } catch (error) {
+            console.error("Failed to fetch contracts", error);
+        } finally {
+            setLoading(false);
+        }
+    };
+
+    const fetchUsers = async () => {
+        try {
+            const { data } = await client.get('/users/');
+            setUsers(data);
+        } catch (error) {
+            console.error("Failed to fetch users", error);
+        }
+    };
+
+    const fetchResources = async () => {
+        try {
+            // Always fetch options for dropdowns to ensure full accessibility for contract creation
+            // regardless of department restrictions on detailed views.
+            const [labOptRes, custOptRes] = await Promise.all([
+                client.get('/laborers/options'),
+                client.get('/customers/options')
+            ]);
+
+            setLaborers(labOptRes.data);
+            setCustomers(custOptRes.data);
+        } catch (error) {
+            console.error("Error fetching resources", error);
+        }
+    };
+
+    const handleFileChange = (e) => {
+        if (e.target.files[0]) {
+            setSelectedFile(e.target.files[0]);
+        }
+    };
+
+    const handleSubmit = async (e) => {
+        e.preventDefault();
+        try {
+            const payload = {
+                ...formData,
+                type: activeTab,
+                value: parseFloat(formData.value) || 0,
+                laborer_id: formData.laborer_id ? parseInt(formData.laborer_id) : null,
+                customer_id: formData.customer_id ? parseInt(formData.customer_id) : null,
+                end_date: formData.end_date || null,
+                contract_date: formData.contract_date || null
+            };
+
+            let contractId;
+            if (editingId) {
+                const { data } = await client.put(`/contracts/${editingId}`, payload);
+                contractId = data.id;
+            } else {
+                const { data } = await client.post('/contracts/', payload);
+                contractId = data.id;
+            }
+
+            // 2. Upload File if exists
+            if (selectedFile) {
+                const uploadData = new FormData();
+                uploadData.append('file', selectedFile);
+                await client.post(`/contracts/${contractId}/upload`, uploadData);
+            }
+
+            setShowModal(false);
+            resetForm();
+            fetchContracts();
+        } catch (error) {
+            console.error("Submit error", error);
+            alert("Lỗi khi xử lý hợp đồng: " + (error.response?.data?.detail || error.message));
+        }
+    };
+
+    const handleEdit = (contract) => {
+        setEditingId(contract.id);
+        setFormData({
+            code: contract.code,
+            name: contract.name,
+            type: contract.type,
+            laborer_id: contract.laborer_id || '',
+            customer_id: contract.customer_id || '',
+            start_date: contract.start_date ? new Date(contract.start_date).toISOString().split('T')[0] : '',
+            end_date: contract.end_date ? new Date(contract.end_date).toISOString().split('T')[0] : '',
+            value: contract.value,
+            terms: contract.terms || '',
+            status: contract.status,
+            contract_date: contract.contract_date ? new Date(contract.contract_date).toISOString().split('T')[0] : ''
+        });
+        setShowModal(true);
+    };
+
+    const handleDelete = async (id) => {
+        if (window.confirm("Bạn chắc chắn muốn xóa hợp đồng này?")) {
+            try {
+                await client.delete(`/contracts/${id}`);
+                fetchContracts();
+            } catch (error) {
+                alert("Lỗi khi xóa");
+            }
+        }
+    };
+
+    const handlePayment = async (e) => {
+        e.preventDefault();
+        try {
+            const amount = parseFloat(paymentFormData.amount);
+            if (isNaN(amount) || amount <= 0) {
+                alert("Số tiền không hợp lệ");
+                return;
+            }
+
+            await client.post('/transactions/', {
+                contract_id: selectedContractForPayment.id,
+                customer_id: selectedContractForPayment.customer_id,
+                amount: amount,
+                description: paymentFormData.description || `Thanh toán trực tiếp cho hợp đồng ${selectedContractForPayment.code}`,
+                transaction_date: new Date().toISOString()
+            });
+
+            setShowPaymentModal(false);
+            setPaymentFormData({ amount: '', description: '' });
+            fetchContracts();
+            alert("Đã ghi nhận thanh toán thành công!");
+        } catch (error) {
+            console.error("Payment recording failed", error);
+            alert("Lỗi khi ghi nhận thanh toán: " + (error.response?.data?.detail || error.message));
+        }
+    };
+
+    const resetForm = () => {
+        setFormData({
+            code: '',
+            name: '',
+            type: activeTab,
+            laborer_id: '',
+            customer_id: '',
+            start_date: '',
+            end_date: '',
+            value: '',
+            terms: '',
+            status: 'ACTIVE'
+        });
+        setSelectedFile(null);
+        setEditingId(null);
+    };
+
+    const handleExport = async () => {
+        setIsExporting(true);
+        try {
+            const response = await client.get('/contracts/export', {
+                params: { type: activeTab },
+                responseType: 'blob'
+            });
+            const url = window.URL.createObjectURL(new Blob([response.data]));
+            const link = document.createElement('a');
+            link.href = url;
+            link.setAttribute('download', `hop_dong_${activeTab.toLowerCase()}.xlsx`);
+            document.body.appendChild(link);
+            link.click();
+            link.remove();
+        } catch (error) {
+            console.error("Export failed:", error);
+            alert("Lỗi khi xuất file Excel");
+        } finally {
+            setIsExporting(false);
+        }
+    };
+
+    const handleImport = async (e) => {
+        const file = e.target.files[0];
+        if (!file) return;
+
+        const formData = new FormData();
+        formData.append('file', file);
+
+        setIsImporting(true);
+        try {
+            const { data } = await client.post('/contracts/import', formData, {
+                headers: { 'Content-Type': 'multipart/form-data' }
+            });
+            alert(data.message);
+            fetchContracts();
+        } catch (error) {
+            console.error("Import failed:", error);
+            alert("Lỗi khi nhập file Excel: " + (error.response?.data?.detail || error.message));
+        } finally {
+            setIsImporting(false);
+            e.target.value = ''; // Reset input
+        }
+    };
+
+    const handleQuickPayment = (c) => {
+        setSelectedContractForPayment(c);
+        setPaymentFormData({ amount: c.remaining_balance, description: '' });
+        setShowPaymentModal(true);
+    };
+
+    const filteredContracts = contracts; // Server-side filtered
+
+    const getStatusColor = (status) => {
+        switch (status) {
+            case 'ACTIVE': return 'bg-green-100 text-green-700';
+            case 'COMPLETED': return 'bg-blue-100 text-blue-700';
+            case 'CANCELLED': return 'bg-red-100 text-red-700';
+            default: return 'bg-gray-100 text-gray-600';
+        }
+    };
+
+    return (
+        <div className="p-6 max-w-[1600px] mx-auto pb-24 font-sans">
+            {/* Header Section */}
+            <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4 mb-8">
+                <div>
+                    <h1 className="text-2xl font-bold text-gray-900 tracking-tight">Quản lý Hợp đồng</h1>
+                    <p className="text-gray-500 mt-1 font-medium text-sm flex items-center">
+                        <FileText size={16} className="text-primary mr-1.5" />
+                        Quản lý và lưu trữ hệ thống hợp đồng điện tử.
+                    </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                    <button
+                        onClick={handleExport}
+                        disabled={isExporting}
+                        className={`p-2.5 rounded-lg border flex items-center gap-2 transition-all ${isExporting ? 'bg-gray-100 text-gray-400' : 'bg-white border-emerald-200 text-emerald-600 hover:bg-emerald-50'}`}
+                        title="Xuất Excel"
+                    >
+                        {isExporting ? <Loader2 size={18} className="animate-spin" /> : <FileSpreadsheet size={18} />}
+                        <span className="hidden sm:inline text-xs font-bold uppercase">Xuất</span>
+                    </button>
+
+                    {isAdmin && (
+                        <>
+                            <input
+                                type="file"
+                                id="excel-import-contracts"
+                                className="hidden"
+                                accept=".xlsx, .xls"
+                                onChange={handleImport}
+                            />
+                            <button
+                                onClick={() => document.getElementById('excel-import-contracts').click()}
+                                disabled={isImporting}
+                                className={`p-2.5 rounded-lg border flex items-center gap-2 transition-all ${isImporting ? 'bg-gray-100 text-gray-400' : 'bg-white border-blue-200 text-blue-600 hover:bg-blue-50'}`}
+                                title="Nhập Excel"
+                            >
+                                {isImporting ? <Loader2 size={18} className="animate-spin" /> : <Upload size={18} />}
+                                <span className="hidden sm:inline text-xs font-bold uppercase">Nhập</span>
+                            </button>
+                        </>
+                    )}
+
+                    <button
+                        onClick={() => { resetForm(); setShowModal(true); }}
+                        className="bg-primary hover:bg-primary-dark text-white px-5 py-2.5 rounded-lg flex items-center space-x-2 transition-all font-bold text-sm shadow-sm"
+                    >
+                        <Plus size={18} />
+                        <span>TẠO HỢP ĐỒNG</span>
+                    </button>
+                </div>
+            </div>
+
+            {/* Tabs & Search Row */}
+            <div className="flex flex-col lg:flex-row justify-between items-start lg:items-center gap-4 mb-6">
+                <div className="flex gap-2 bg-white p-1 rounded-xl border border-gray-200 w-fit shadow-sm">
+                    <button
+                        onClick={() => { setActiveTab('CUSTOMER'); setCurrentPage(1); }}
+                        className={`px-6 py-2 rounded-lg font-bold text-xs uppercase tracking-wider transition-all ${activeTab === 'CUSTOMER' ? 'bg-primary text-white shadow-sm' : 'text-gray-500 hover:bg-gray-50'}`}
+                    >
+                        Hợp đồng Khách hàng
+                    </button>
+                    <button
+                        onClick={() => { setActiveTab('LABORER'); setCurrentPage(1); }}
+                        className={`px-6 py-2 rounded-lg font-bold text-xs uppercase tracking-wider transition-all ${activeTab === 'LABORER' ? 'bg-primary text-white shadow-sm' : 'text-gray-500 hover:bg-gray-50'}`}
+                    >
+                        Hợp đồng Lao động
+                    </button>
+                </div>
+
+                <div className="relative w-full lg:max-w-md">
+                    <Search className="absolute left-3.5 top-1/2 -track-y-1/2 -translate-y-1/2 text-gray-400" size={18} />
+                    <input
+                        type="text"
+                        placeholder="Tìm kiếm mã hoặc tên hợp đồng..."
+                        className="w-full pl-11 pr-4 py-2.5 bg-white border border-gray-300 focus:border-primary rounded-lg outline-none font-bold text-sm shadow-sm transition-all"
+                        value={searchTerm}
+                        onChange={(e) => setSearchTerm(e.target.value)}
+                    />
+                </div>
+
+                {isAdmin && (
+                    <select
+                        value={selectedCreator}
+                        onChange={(e) => { setSelectedCreator(e.target.value); setCurrentPage(1); }}
+                        className="bg-white border border-gray-200 rounded-lg py-2.5 px-4 text-sm font-bold focus:outline-none focus:border-primary transition-all cursor-pointer shadow-sm"
+                    >
+                        <option value="">Tất cả người tạo</option>
+                        {users.map(u => (
+                            <option key={u.id} value={u.id}>{u.full_name}</option>
+                        ))}
+                    </select>
+                )}
+            </div>
+
+            {/* Table Section */}
+            <div className="bg-white rounded-xl shadow-sm border border-gray-200 overflow-hidden min-h-[400px]">
+                {loading ? (
+                    <div className="flex items-center justify-center h-64">
+                        <div className="w-10 h-10 border-4 border-primary/20 border-t-primary rounded-full animate-spin"></div>
+                    </div>
+                ) : filteredContracts.length === 0 ? (
+                    <div className="flex flex-col items-center justify-center p-20 text-center">
+                        <div className="w-16 h-16 bg-gray-50 rounded-full flex items-center justify-center mb-4">
+                            <FileText size={32} className="text-gray-300" />
+                        </div>
+                        <h3 className="text-gray-800 font-bold">Chưa có hợp đồng nào</h3>
+                        <p className="text-gray-500 text-sm mt-1">Hệ thống chưa ghi nhận dữ liệu hợp đồng trong mục này.</p>
+                    </div>
+                ) : (
+                    <table className="w-full text-left">
+                        <thead className="bg-gray-50 text-gray-400 font-bold text-[10px] uppercase tracking-wider border-b border-gray-200">
+                            <tr>
+                                <th className="px-6 py-4">Hợp đồng</th>
+                                <th className="px-6 py-4">Ngày ký</th>
+                                <th className="px-6 py-4">{activeTab === 'CUSTOMER' ? 'Đối tác Khách hàng' : 'Nhân sự thực hiện'}</th>
+                                <th className="px-6 py-4 text-right">Giá trị HĐ</th>
+                                <th className="px-6 py-4 text-right text-emerald-600">Đã thanh toán</th>
+                                <th className="px-6 py-4 text-right text-red-500">Còn lại</th>
+                                <th className="px-6 py-4">Trạng thái</th>
+                                <th className="px-6 py-4">Người tạo</th>
+                                <th className="px-6 py-4 text-right">Thao tác</th>
+                            </tr>
+                        </thead>
+                        <tbody className="divide-y divide-gray-100 text-sm">
+                            {filteredContracts.map(c => (
+                                <tr key={c.id} className="hover:bg-gray-50/50 transition-all group">
+                                    <td className="px-6 py-4">
+                                        <div className="font-bold text-gray-900 mb-0.5">{c.name}</div>
+                                        <div className="flex items-center gap-2">
+                                            <span className="text-[10px] font-bold text-primary bg-primary/5 px-1.5 py-0.5 rounded border border-primary/10">{c.code}</span>
+                                        </div>
+                                    </td>
+                                    <td className="px-6 py-4">
+                                        <div className="font-bold text-gray-700">
+                                            {c.contract_date
+                                                ? new Date(c.contract_date).toLocaleDateString('vi-VN')
+                                                : new Date(c.created_at).toLocaleDateString('vi-VN')
+                                            }
+                                        </div>
+                                        <div className="text-[10px] text-gray-400 font-medium">
+                                            HĐ: {new Date(c.start_date).toLocaleDateString('vi-VN')}
+                                        </div>
+                                    </td>
+                                    <td className="px-6 py-4">
+                                        <div
+                                            onClick={() => {
+                                                if (activeTab === 'CUSTOMER' && c.customer_id) navigate(`/customers/${encodeId(c.customer_id)}`);
+                                                if (activeTab === 'LABORER' && c.laborer_id) navigate(`/laborers/${encodeId(c.laborer_id)}`);
+                                            }}
+                                            className="flex items-center gap-2 font-bold text-gray-700 cursor-pointer hover:text-primary transition-colors"
+                                        >
+                                            {activeTab === 'CUSTOMER' ? <User size={14} className="text-gray-400" /> : <Briefcase size={14} className="text-gray-400" />}
+                                            <span className="truncate max-w-[150px]">
+                                                {activeTab === 'CUSTOMER'
+                                                    ? (c.customer_name || 'Hệ thống')
+                                                    : (c.laborer_name || 'Hệ thống')
+                                                }
+                                            </span>
+                                        </div>
+                                    </td>
+                                    <td className="px-6 py-4 text-right font-bold text-gray-900">
+                                        {c.value?.toLocaleString()} <span className="text-[10px] text-gray-400 font-medium">VNĐ</span>
+                                    </td>
+                                    <td className="px-6 py-4 text-right font-bold text-emerald-600">
+                                        {c.total_paid?.toLocaleString()} <span className="text-[10px] opacity-70 font-medium">VNĐ</span>
+                                    </td>
+                                    <td className="px-6 py-4 text-right">
+                                        <div className={`font-bold ${c.remaining_balance > 0 ? 'text-red-500' : 'text-gray-300'}`}>
+                                            {c.remaining_balance?.toLocaleString()} <span className="text-[10px] opacity-70 font-medium">VNĐ</span>
+                                        </div>
+                                    </td>
+                                    <td className="px-6 py-4">
+                                        <div className="flex flex-col gap-1">
+                                            <span className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase tracking-wider w-fit ${getStatusColor(c.status)}`}>
+                                                {c.status === 'ACTIVE' ? 'Đang chạy' : c.status === 'COMPLETED' ? 'Hoàn thành' : 'Đã hủy'}
+                                            </span>
+                                            {c.remaining_balance > 0 && (
+                                                <span className="text-[9px] font-bold text-red-500 uppercase tracking-tighter">Công nợ</span>
+                                            )}
+                                        </div>
+                                    </td>
+                                    <td className="px-6 py-4">
+                                        <div className="text-[10px] font-bold text-gray-500 uppercase tracking-tighter">
+                                            {c.creator_name || 'Hệ thống'}
+                                        </div>
+                                    </td>
+                                    <td className="px-6 py-4">
+                                        <div className="flex justify-end gap-1.5">
+                                            {c.file_path && (
+                                                <button onClick={() => window.open(getAbsoluteUrl(c.file_path), '_blank')} className="p-2 text-gray-400 hover:text-blue-500 transition-all" title="Xem đính kèm">
+                                                    <Eye size={16} />
+                                                </button>
+                                            )}
+
+                                            <button
+                                                onClick={() => handleOpenTemplateModal(c)}
+                                                className="p-2 text-gray-400 hover:text-indigo-500 transition-all"
+                                                title="Xuất văn bản (Word)"
+                                            >
+                                                <FileText size={16} />
+                                            </button>
+
+                                            {(user?.role === 'SUPER_ADMIN' || c.created_by === user?.id) && (
+                                                <>
+                                                    <button onClick={() => handleQuickPayment(c)} className="p-2 text-gray-400 hover:text-emerald-500 transition-all" title="Ghi nhận thanh toán">
+                                                        <CreditCard size={16} />
+                                                    </button>
+                                                    <button onClick={() => handleEdit(c)} className="p-2 text-gray-400 hover:text-amber-500 transition-all" title="Chỉnh sửa">
+                                                        <Edit size={16} />
+                                                    </button>
+                                                    <button onClick={() => handleDelete(c.id)} className="p-2 text-gray-400 hover:text-red-500 transition-all" title="Xóa">
+                                                        <Trash2 size={16} />
+                                                    </button>
+                                                </>
+                                            )}
+                                        </div>
+                                    </td>
+                                </tr>
+                            ))}
+                        </tbody>
+                    </table>
+                )}
+
+                {/* Pagination UI */}
+                {!loading && contracts.length > 0 && (
+                    <div className="bg-white px-6 py-4 border-t border-gray-100 flex items-center justify-between">
+                        <div className="text-xs font-bold text-gray-400 uppercase tracking-widest leading-none">
+                            Hiển thị {Math.min(contracts.length, PAGE_SIZE)} / {totalContracts} hợp đồng
+                        </div>
+                        <div className="flex items-center gap-2">
+                            <button
+                                disabled={currentPage === 1}
+                                onClick={() => setCurrentPage(prev => prev - 1)}
+                                className={`p-2 rounded-lg transition-all ${currentPage === 1 ? 'text-gray-200 cursor-not-allowed' : 'text-gray-500 hover:bg-gray-100 hover:text-primary'}`}
+                            >
+                                <ChevronLeft size={18} />
+                            </button>
+                            {[...Array(Math.ceil(totalContracts / PAGE_SIZE))].map((_, i) => (
+                                <button
+                                    key={i}
+                                    onClick={() => setCurrentPage(i + 1)}
+                                    className={`w-8 h-8 rounded-lg text-xs font-bold transition-all ${currentPage === i + 1 ? 'bg-primary text-white shadow-md shadow-primary/20' : 'text-gray-500 hover:bg-gray-50'}`}
+                                >
+                                    {i + 1}
+                                </button>
+                            ))}
+                            <button
+                                disabled={currentPage === Math.ceil(totalContracts / PAGE_SIZE)}
+                                onClick={() => setCurrentPage(prev => prev + 1)}
+                                className={`p-2 rounded-lg transition-all ${currentPage === Math.ceil(totalContracts / PAGE_SIZE) ? 'text-gray-200 cursor-not-allowed' : 'text-gray-500 hover:bg-gray-100 hover:text-primary'}`}
+                            >
+                                <ChevronRight size={18} />
+                            </button>
+                        </div>
+                    </div>
+                )}
+            </div>
+
+            {/* Main Modal */}
+            {showModal && (
+                <div className="fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center z-[100] p-4" onClick={() => setShowModal(false)}>
+                    <div className="bg-white rounded-xl shadow-xl max-w-2xl w-full p-8 overflow-y-auto max-h-[90vh] relative animate-in zoom-in-95 duration-200" onClick={e => e.stopPropagation()}>
+                        <div className="flex items-center gap-4 mb-8">
+                            <div className="w-12 h-12 bg-primary/10 text-primary rounded-xl flex items-center justify-center border border-primary/20">
+                                <FileText size={24} />
+                            </div>
+                            <div>
+                                <h2 className="text-2xl font-bold text-gray-900 tracking-tight">{editingId ? 'Cập nhật Hợp đồng' : 'Soạn thảo Hợp đồng mới'}</h2>
+                                <p className="text-gray-500 text-xs font-medium">Hợp đồng cho {activeTab === 'CUSTOMER' ? 'Khách hàng' : 'Người lao động'}</p>
+                            </div>
+                        </div>
+
+                        <form onSubmit={handleSubmit} className="space-y-6">
+                            <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+                                <div>
+                                    <label className="block text-xs font-bold text-gray-700 uppercase tracking-wider mb-2">Mã hợp đồng</label>
+                                    <input
+                                        required
+                                        className="w-full bg-white border border-gray-300 focus:border-primary rounded-lg p-3 font-bold outline-none transition-all placeholder:font-normal"
+                                        value={formData.code}
+                                        onChange={e => setFormData({ ...formData, code: e.target.value })}
+                                        placeholder="VD: HD-2024-001"
+                                    />
+                                </div>
+                                <div className="md:col-span-2">
+                                    <label className="block text-xs font-bold text-gray-700 uppercase tracking-wider mb-2">Tên hợp đồng (Tự động)</label>
+                                    <input
+                                        readOnly
+                                        disabled
+                                        className="w-full bg-gray-100 border border-gray-300 rounded-lg p-3 font-bold text-gray-500 outline-none"
+                                        value={formData.name}
+                                        placeholder="Tên hợp đồng sẽ được tạo tự động..."
+                                    />
+                                </div>
+                            </div>
+
+                            <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                                <div>
+                                    <label className="block text-xs font-bold text-gray-700 uppercase tracking-wider mb-2">Ngày ký kết (Để trống lấy ngày hiện tại)</label>
+                                    <input
+                                        type="date"
+                                        className="w-full bg-white border border-gray-300 focus:border-primary rounded-lg p-3 font-bold outline-none transition-all"
+                                        value={formData.contract_date ? formData.contract_date.split('T')[0] : ''}
+                                        onChange={e => setFormData({ ...formData, contract_date: e.target.value })}
+                                    />
+                                </div>
+                                <div>
+                                    <label className="block text-xs font-bold text-gray-700 uppercase tracking-wider mb-2">Giá trị hợp đồng (VNĐ)</label>
+                                    <input
+                                        required
+                                        type="number"
+                                        className="w-full bg-white border border-gray-300 focus:border-primary rounded-lg p-3 font-bold outline-none transition-all placeholder:font-normal"
+                                        value={formData.value}
+                                        onChange={e => setFormData({ ...formData, value: e.target.value })}
+                                        placeholder="VD: 15000000"
+                                    />
+                                </div>
+                            </div>
+
+                            <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                                <div>
+                                    <label className="block text-xs font-bold text-gray-700 uppercase tracking-wider mb-2">
+                                        {formData.type === 'CUSTOMER' ? 'Khách hàng đối tác' : 'Nhân sự thực hiện'}
+                                    </label>
+                                    <select
+                                        required
+                                        className="w-full bg-white border border-gray-300 focus:border-primary rounded-lg p-3 font-bold outline-none appearance-none cursor-pointer"
+                                        value={formData.type === 'CUSTOMER' ? formData.customer_id : formData.laborer_id}
+                                        onChange={e => setFormData({
+                                            ...formData,
+                                            [formData.type === 'CUSTOMER' ? 'customer_id' : 'laborer_id']: e.target.value
+                                        })}
+                                    >
+                                        <option value="">-- Lựa chọn đối tượng --</option>
+                                        {formData.type === 'CUSTOMER' ? (
+                                            customers.map(c => <option key={c.id} value={c.id}>{c.name} ({c.phone})</option>)
+                                        ) : (
+                                            laborers
+                                                .filter(l => l.status === 'AVAILABLE' || (editingId && l.id === parseInt(formData.laborer_id)))
+                                                .map(l => <option key={l.id} value={l.id}>{l.name} ({l.phone})</option>)
+                                        )}
+                                    </select>
+                                </div>
+
+                                {formData.type === 'CUSTOMER' && (
+                                    <div>
+                                        <label className="block text-xs font-bold text-gray-700 uppercase tracking-wider mb-2">Gán Nhân sự thực hiện (Tùy chọn)</label>
+                                        <select
+                                            className="w-full bg-white border border-gray-300 focus:border-primary rounded-lg p-3 font-bold outline-none appearance-none cursor-pointer"
+                                            value={formData.laborer_id}
+                                            onChange={e => setFormData({ ...formData, laborer_id: e.target.value })}
+                                        >
+                                            <option value="">-- Không chọn --</option>
+                                            {laborers
+                                                .filter(l => l.status === 'AVAILABLE' || (editingId && l.id === parseInt(formData.laborer_id)))
+                                                .map(l => (
+                                                    <option key={l.id} value={l.id}>{l.name} - {l.skills}</option>
+                                                ))}
+                                        </select>
+                                    </div>
+                                )}
+                            </div>
+
+                            <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                                <div>
+                                    <label className="block text-xs font-bold text-gray-700 uppercase tracking-wider mb-2">Ngày bắt đầu</label>
+                                    <input
+                                        type="date"
+                                        required
+                                        className="w-full bg-white border border-gray-300 focus:border-primary rounded-lg p-3 font-bold outline-none transition-all"
+                                        value={formData.start_date}
+                                        onChange={e => setFormData({ ...formData, start_date: e.target.value })}
+                                    />
+                                </div>
+                                <div>
+                                    <label className="block text-xs font-bold text-gray-700 uppercase tracking-wider mb-2">Ngày kết thúc (Dự tính)</label>
+                                    <input
+                                        type="date"
+                                        className="w-full bg-white border border-gray-300 focus:border-primary rounded-lg p-3 font-bold outline-none transition-all"
+                                        value={formData.end_date}
+                                        onChange={e => setFormData({ ...formData, end_date: e.target.value })}
+                                    />
+                                </div>
+                            </div>
+
+                            <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                                <div>
+                                    <label className="block text-xs font-bold text-gray-700 uppercase tracking-wider mb-2">Giá trị hợp đồng (VNĐ)</label>
+                                    <div className="relative">
+                                        <input
+                                            type="number"
+                                            min="0"
+                                            required
+                                            className="w-full bg-white border border-gray-300 focus:border-primary rounded-lg p-3 pl-10 font-bold text-lg text-primary outline-none transition-all"
+                                            value={formData.value}
+                                            onChange={e => setFormData({ ...formData, value: e.target.value })}
+                                        />
+                                        <div className="absolute left-3.5 top-1/2 -track-y-1/2 -translate-y-1/2 text-gray-400 font-bold">₫</div>
+                                    </div>
+                                </div>
+                                <div>
+                                    <label className="block text-xs font-bold text-gray-700 uppercase tracking-wider mb-2">Trạng thái hiện tại</label>
+                                    <select
+                                        className="w-full bg-white border border-gray-300 focus:border-primary rounded-lg p-3 font-bold outline-none appearance-none cursor-pointer"
+                                        value={formData.status}
+                                        onChange={e => setFormData({ ...formData, status: e.target.value })}
+                                    >
+                                        <option value="ACTIVE">Đang thực hiện</option>
+                                        <option value="COMPLETED">Đã hoàn thành</option>
+                                        <option value="CANCELLED">Đã hủy bỏ</option>
+                                    </select>
+                                </div>
+                            </div>
+
+                            <div className="bg-gray-50 p-6 rounded-xl border border-gray-200">
+                                <label className="block text-xs font-bold text-gray-700 uppercase tracking-wider mb-3 flex items-center gap-2">
+                                    <Paperclip size={14} className="text-primary" />
+                                    Tài liệu đính kèm (PDF)
+                                </label>
+                                <input
+                                    type="file"
+                                    accept=".pdf"
+                                    onChange={handleFileChange}
+                                    className="block w-full text-xs font-bold file:mr-4 file:py-2 file:px-4 file:rounded file:border-0 file:text-[10px] file:font-bold file:uppercase file:bg-primary file:text-white hover:file:bg-primary-dark cursor-pointer transition-all"
+                                />
+                                <p className="text-[10px] mt-2.5 text-gray-500 font-medium italic">Hệ thống hỗ trợ lưu trữ tệp tin hợp đồng bản cứng dưới dạng PDF.</p>
+                            </div>
+
+                            <div className="flex justify-end gap-3 pt-4 border-t border-gray-100">
+                                <button type="button" onClick={() => setShowModal(false)} className="px-5 py-2 text-xs font-bold uppercase tracking-wider text-gray-400 hover:text-gray-900 transition-colors">Đóng</button>
+                                <button type="submit" className="bg-primary hover:bg-primary-dark text-white px-8 py-2.5 rounded-lg font-bold text-xs uppercase tracking-wider shadow-md transition-all">
+                                    Xác nhận Lưu
+                                </button>
+                            </div>
+                        </form>
+                    </div>
+                </div >
+            )}
+
+            {/* Payment Recording Modal */}
+            {
+                showPaymentModal && (
+                    <div className="fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center z-[110] p-4" onClick={() => setShowPaymentModal(false)}>
+                        <div className="bg-white rounded-xl shadow-xl max-w-md w-full p-8 relative animate-in zoom-in-95 duration-200" onClick={e => e.stopPropagation()}>
+                            <div className="flex items-center gap-4 mb-6">
+                                <div className="w-12 h-12 bg-emerald-100 text-emerald-600 rounded-xl flex items-center justify-center">
+                                    <DollarSign size={24} />
+                                </div>
+                                <div>
+                                    <h2 className="text-xl font-bold text-gray-900 tracking-tight">Ghi nhận Thu tiền</h2>
+                                    <p className="text-xs font-bold text-gray-400">Hợp đồng: {selectedContractForPayment?.code}</p>
+                                </div>
+                            </div>
+
+                            <form onSubmit={handlePayment} className="space-y-6">
+                                <div>
+                                    <label className="block text-xs font-bold text-gray-700 uppercase tracking-wider mb-2">Số tiền thực thu (VNĐ)</label>
+                                    <div className="relative">
+                                        <input
+                                            type="number"
+                                            required
+                                            className="w-full bg-white border border-gray-300 focus:border-emerald-500 rounded-lg p-3 pl-10 font-bold text-xl text-emerald-600 outline-none transition-all"
+                                            value={paymentFormData.amount}
+                                            onChange={e => setPaymentFormData({ ...paymentFormData, amount: e.target.value })}
+                                        />
+                                        <div className="absolute left-3.5 top-1/2 -track-y-1/2 -translate-y-1/2 text-gray-400 font-bold">₫</div>
+                                    </div>
+                                    <div className="flex justify-between items-center mt-2 px-1">
+                                        <span className="text-[10px] font-bold text-gray-400 uppercase">Còn lại phải thu:</span>
+                                        <span className="text-xs font-bold text-red-500">{selectedContractForPayment?.remaining_balance?.toLocaleString()} đ</span>
+                                    </div>
+                                </div>
+
+                                <div>
+                                    <label className="block text-xs font-bold text-gray-700 uppercase tracking-wider mb-2">Ghi chú giao dịch</label>
+                                    <textarea
+                                        className="w-full bg-white border border-gray-300 focus:border-primary rounded-lg p-3 font-medium text-sm outline-none transition-all resize-none"
+                                        rows={3}
+                                        value={paymentFormData.description}
+                                        onChange={e => setPaymentFormData({ ...paymentFormData, description: e.target.value })}
+                                        placeholder="VD: Thu tiền đợt 1, khách trả tiền mặt..."
+                                    />
+                                </div>
+
+                                <div className="flex justify-end gap-3 pt-4 border-t border-gray-100">
+                                    <button type="button" onClick={() => setShowPaymentModal(false)} className="px-5 py-2 text-xs font-bold uppercase tracking-wider text-gray-400 hover:text-gray-900 transition-colors">Hủy bở</button>
+                                    <button type="submit" className="bg-emerald-500 hover:bg-emerald-600 text-white px-8 py-2.5 rounded-lg font-bold text-xs uppercase tracking-wider shadow-md transition-all">
+                                        Xác nhận Thu
+                                    </button>
+                                </div>
+                            </form>
+                        </div>
+                    </div>
+                )
+            }
+            {/* TEMPLATE SELECTION MODAL */}
+            {
+                showTemplateModal && (
+                    <div className="fixed inset-0 z-[120] bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">
+                        <div className="bg-white rounded-xl shadow-xl w-full max-w-sm overflow-hidden animate-in fade-in zoom-in duration-200">
+                            <div className="p-4 border-b border-gray-100 flex justify-between items-center bg-gray-50">
+                                <h3 className="font-bold text-gray-900">Chọn Mẫu Hợp Đồng</h3>
+                                <button onClick={() => setShowTemplateModal(false)} className="text-gray-400 hover:text-gray-600">
+                                    <XCircle size={20} />
+                                </button>
+                            </div>
+                            <div className="p-6">
+                                {templates.length > 0 ? (
+                                    <div className="space-y-4">
+                                        <div>
+                                            <label className="block text-xs font-bold text-gray-500 uppercase mb-2">Mẫu có sẵn</label>
+                                            <select
+                                                value={selectedTemplate || ''}
+                                                onChange={(e) => setSelectedTemplate(e.target.value)}
+                                                className="w-full p-2 border border-gray-300 rounded-lg text-sm font-medium focus:ring-2 focus:ring-primary/20 focus:border-primary outline-none"
+                                            >
+                                                {templates.map(t => (
+                                                    <option key={t.id} value={t.id}>{t.name}</option>
+                                                ))}
+                                            </select>
+                                        </div>
+                                        <div className="bg-blue-50 p-3 rounded text-xs text-blue-800">
+                                            Xuất hợp đồng: <b>{selectedContractForTemplate?.code}</b>
+                                        </div>
+                                        <button
+                                            onClick={handleGenerateContract}
+                                            disabled={generating}
+                                            className="w-full py-2.5 bg-primary text-white rounded-lg font-bold text-sm hover:bg-primary-dark transition-all flex justify-center items-center gap-2 disabled:opacity-70"
+                                        >
+                                            {generating ? (
+                                                <>
+                                                    <div className="animate-spin w-4 h-4 border-2 border-white border-t-transparent rounded-full"></div>
+                                                    Đang xử lý...
+                                                </>
+                                            ) : (
+                                                <>
+                                                    <Settings size={16} />
+                                                    Tạo & Tải Xuống
+                                                </>
+                                            )}
+                                        </button>
+                                    </div>
+                                ) : (
+                                    <div className="text-center py-4">
+                                        <p className="text-gray-500 text-sm mb-4">Chưa có mẫu hợp đồng nào.</p>
+                                        <a href="/templates" className="text-primary font-bold text-sm hover:underline">
+                                            Quản lý mẫu
+                                        </a>
+                                    </div>
+                                )}
+                            </div>
+                        </div>
+                    </div>
+                )
+            }
+        </div >
+    );
+};
+
+export default Contracts;

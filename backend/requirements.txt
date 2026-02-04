@@ -1,0 +1,17 @@
+fastapi
+uvicorn
+sqlmodel
+python-multipart
+passlib[bcrypt]
+python-jose[cryptography]
+python-dotenv
+requests
+psycopg2-binary
+bcrypt==3.2.0
+apscheduler
+websockets
+docxtpl
+fastapi-mail
+gunicorn
+pandas
+openpyxl

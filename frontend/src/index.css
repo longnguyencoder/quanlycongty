@@ -1,0 +1,87 @@
+@import "tailwindcss";
+@import url('https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:ital,wght@0,100;0,200;0,300;0,400;0,500;0,600;0,700;0,800;0,900;1,100;1,200;1,300;1,400;1,500;1,600;1,700;1,800;1,900&display=swap');
+
+@theme {
+    /* Premium Emerald & Slate Palette */
+    --color-primary-50: #f0fdf4;
+    --color-primary-100: #dcfce7;
+    --color-primary-200: #bbf7d0;
+    --color-primary-300: #86efac;
+    --color-primary-400: #4ade80;
+    --color-primary-500: #22c55e;
+    --color-primary-600: #006600;
+    --color-primary-700: #004d00;
+    --color-primary-800: #003300;
+    --color-primary-900: #001a00;
+    --color-primary-950: #000d00;
+
+    --color-primary: var(--color-primary-600);
+    --color-primary-light: var(--color-primary-500);
+    --color-primary-dark: var(--color-primary-800);
+
+    /* Redirect emerald to our new primary for consistency */
+    --color-emerald-50: var(--color-primary-50);
+    --color-emerald-100: var(--color-primary-100);
+    --color-emerald-200: var(--color-primary-200);
+    --color-emerald-300: var(--color-primary-300);
+    --color-emerald-400: var(--color-primary-400);
+    --color-emerald-500: var(--color-primary-500);
+    --color-emerald-600: var(--color-primary-600);
+    --color-emerald-700: var(--color-primary-700);
+    --color-emerald-800: var(--color-primary-800);
+    --color-emerald-900: var(--color-primary-900);
+    --color-emerald-950: var(--color-primary-950);
+
+    /* Accent Gold */
+    --color-secondary: #f59e0b;
+    /* Amber 500 */
+
+    /* Neutral Slate for refined text */
+    --color-gray-50: #f8fafc;
+    --color-gray-100: #f1f5f9;
+    --color-gray-200: #e2e8f0;
+    --color-gray-300: #cbd5e1;
+    --color-gray-400: #94a3b8;
+    --color-gray-500: #64748b;
+    --color-gray-600: #475569;
+    --color-gray-700: #334155;
+    --color-gray-800: #1e293b;
+    --color-gray-900: #0f172a;
+
+    --font-sans: 'Be Vietnam Pro', 'Inter', system-ui, -apple-system, sans-serif;
+
+    /* Modern Border Radius System */
+    --radius-xl: 1rem;
+    --radius-2xl: 1.5rem;
+    --radius-3xl: 2rem;
+}
+
+@layer base {
+    body {
+        @apply bg-gray-50 text-gray-900 font-sans antialiased;
+        letter-spacing: -0.01em;
+        line-height: 1.6;
+    }
+
+    h1,
+    h2,
+    h3,
+    h4,
+    h5,
+    h6 {
+        @apply tracking-tight font-bold text-gray-900;
+    }
+}
+
+/* Glassmorphism Utilities - Refined */
+.glass {
+    @apply bg-white/70 backdrop-blur-xl border border-white/40 shadow-xl shadow-gray-200/50;
+}
+
+.glass-card {
+    @apply bg-white border border-gray-100 shadow-sm hover:shadow-xl transition-all duration-300;
+}
+
+.heading-gradient {
+    @apply bg-clip-text text-transparent bg-gradient-to-r from-gray-900 to-gray-600;
+}

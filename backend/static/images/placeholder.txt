@@ -1,0 +1,1 @@
+If you are seeing this, the image generation failed or hasn't run yet. This is a placeholder text file.
