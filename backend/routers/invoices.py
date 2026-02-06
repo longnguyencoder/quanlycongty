@@ -3,7 +3,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlmodel import Session, select, func, or_
 from database import get_session
 from sqlalchemy.orm import selectinload
-from models import Invoice, InvoiceBase, InvoicePublic, InvoiceStatus, Contract, User, UserRole
+from models import Invoice, InvoiceBase, InvoicePublic, InvoiceStatus, Contract, User, UserRole, ContractSubType, ContractDuration
 from auth import get_current_user
 from .invoice_schemas import InvoiceUpdate
 
@@ -15,6 +15,8 @@ def read_invoices(
     limit: int = Query(default=100, le=100),
     search: Optional[str] = Query(None),
     created_by: Optional[int] = Query(None),
+    sub_type: Optional[ContractSubType] = Query(None),
+    duration: Optional[ContractDuration] = Query(None),
     session: Session = Depends(get_session),
     current_user: User = Depends(get_current_user)
 ):
@@ -25,6 +27,12 @@ def read_invoices(
     # Admin-only filter by creator
     if created_by and (current_user.role == UserRole.SUPER_ADMIN or current_user.role == UserRole.ADMIN):
         query = query.where(Invoice.created_by == created_by)
+    
+    if sub_type:
+        query = query.where(Contract.sub_type == sub_type)
+        
+    if duration:
+        query = query.where(Contract.duration == duration)
     
     # Search implementation
     if search:

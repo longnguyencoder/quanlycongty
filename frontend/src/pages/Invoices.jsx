@@ -37,6 +37,8 @@ const Invoices = () => {
 
     const [users, setUsers] = useState([]);
     const [selectedCreator, setSelectedCreator] = useState('');
+    const [filterSubType, setFilterSubType] = useState('ALL');
+    const [filterDuration, setFilterDuration] = useState('ALL');
 
     const [formData, setFormData] = useState({
         contract_id: '',
@@ -54,7 +56,7 @@ const Invoices = () => {
 
     useEffect(() => {
         fetchData();
-    }, [currentPage, debouncedSearchTerm, selectedCreator]);
+    }, [currentPage, debouncedSearchTerm, selectedCreator, filterSubType, filterDuration]);
 
     useEffect(() => {
         if (isAdmin) {
@@ -68,7 +70,14 @@ const Invoices = () => {
             const offset = (currentPage - 1) * PAGE_SIZE;
             const [invoicesRes, contractsRes] = await Promise.all([
                 client.get('/invoices/', {
-                    params: { offset, limit: PAGE_SIZE, search: debouncedSearchTerm || undefined, created_by: selectedCreator || undefined }
+                    params: {
+                        offset,
+                        limit: PAGE_SIZE,
+                        search: debouncedSearchTerm || undefined,
+                        created_by: selectedCreator || undefined,
+                        sub_type: filterSubType !== 'ALL' ? filterSubType : undefined,
+                        duration: filterDuration !== 'ALL' ? filterDuration : undefined
+                    }
                 }),
                 client.get('/contracts/', { params: { limit: 1000 } }) // All contracts for dropdown
             ]);
@@ -227,6 +236,43 @@ const Invoices = () => {
                             <span>TẠO HÓA ĐƠN</span>
                         </button>
                     )}
+                </div>
+            </div>
+
+            {/* Contract Category & Duration Filter Row */}
+            <div className="flex flex-wrap items-center gap-4 mb-6">
+                <div className="flex gap-1 bg-white p-1 rounded-xl border border-gray-200 overflow-x-auto shadow-sm no-scrollbar">
+                    {[
+                        { id: 'ALL', label: 'Tất cả loại HĐ' },
+                        { id: 'NEW', label: 'Hợp đồng mới' },
+                        { id: 'REPLACEMENT', label: 'Thay đổi' },
+                        { id: 'RETENTION', label: 'Bảo lưu' }
+                    ].map(sub => (
+                        <button
+                            key={sub.id}
+                            onClick={() => { setFilterSubType(sub.id); setCurrentPage(1); }}
+                            className={`px-4 py-1.5 rounded-lg font-bold text-[10px] uppercase whitespace-nowrap tracking-wider transition-all ${filterSubType === sub.id ? 'bg-primary text-white shadow-sm' : 'text-gray-400 hover:text-gray-600 hover:bg-gray-50'}`}
+                        >
+                            {sub.label}
+                        </button>
+                    ))}
+                </div>
+
+                <div className="flex gap-1 bg-white p-1 rounded-xl border border-gray-200 overflow-x-auto shadow-sm no-scrollbar">
+                    {[
+                        { id: 'ALL', label: 'Toàn bộ thời hạn' },
+                        { id: 'THIRTY_DAYS', label: '30 Ngày' },
+                        { id: 'FORTY_FIVE_DAYS', label: '45 Ngày' },
+                        { id: 'NINETY_DAYS', label: '90 Ngày' }
+                    ].map(dur => (
+                        <button
+                            key={dur.id}
+                            onClick={() => { setFilterDuration(dur.id); setCurrentPage(1); }}
+                            className={`px-4 py-1.5 rounded-lg font-bold text-[10px] uppercase whitespace-nowrap tracking-wider transition-all ${filterDuration === dur.id ? 'bg-emerald-500 text-white shadow-sm' : 'text-gray-400 hover:text-gray-600 hover:bg-gray-50'}`}
+                        >
+                            {dur.label}
+                        </button>
+                    ))}
                 </div>
             </div>
 

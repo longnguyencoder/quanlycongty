@@ -20,6 +20,23 @@ class ContractStatus(str, Enum):
     COMPLETED = "COMPLETED"
     CANCELLED = "CANCELLED"
 
+class ContractSubType(str, Enum):
+    NEW = "NEW"                    # Hợp đồng mới
+    REPLACEMENT = "REPLACEMENT"    # Hợp đồng đổi
+    RETENTION = "RETENTION"        # Hợp đồng bảo lưu
+
+class ContractCategory(str, Enum):
+    THREE_PARTY = "THREE_PARTY"          # Hợp đồng 3 bên
+    BILINGUAL = "BILINGUAL"              # Hợp đồng song ngữ
+    REGULAR = "REGULAR"                  # Hợp đồng thường xuyên
+    TWO_PARTY = "TWO_PARTY"              # Hợp đồng 2 bên
+
+class ContractDuration(str, Enum):
+    ONE_DAY = "ONE_DAY"                      # 1 ngày - 0 lần đổi
+    THIRTY_DAYS = "THIRTY_DAYS"              # 30 ngày - 3 lần đổi
+    FORTY_FIVE_DAYS = "FORTY_FIVE_DAYS"      # 45 ngày - 4 lần đổi
+    NINETY_DAYS = "NINETY_DAYS"              # 90 ngày - 5 lần đổi
+
 class DepartmentType(str, Enum):
     LABORER = "LABORER"
     CUSTOMER = "CUSTOMER"
@@ -138,6 +155,25 @@ class ContractBase(SQLModel):
     status: ContractStatus = Field(default=ContractStatus.ACTIVE)
     contract_date: Optional[datetime] = None  # Ngày ký hợp đồng (user input)
     created_at: datetime = Field(default_factory=datetime.utcnow)  # Ngày tạo trong hệ thống
+    
+    # New fields for contract management system
+    sub_type: ContractSubType = Field(default=ContractSubType.NEW)
+    category: Optional[ContractCategory] = None
+    duration: Optional[ContractDuration] = None
+    
+    # For replacement/retention contracts
+    parent_contract_id: Optional[int] = Field(default=None, foreign_key="contract.id")
+    
+    # Replacement tracking
+    max_replacements: int = Field(default=0)  # Số lần đổi tối đa
+    replacement_count: int = Field(default=0)  # Số lần đã đổi
+    
+    # Retention tracking
+    retention_deadline: Optional[datetime] = None  # Hạn cuối bảo lưu (ngày bảo lưu + 30 ngày)
+    
+    # Denormalized phone fields for quick access
+    customer_phone: Optional[str] = None
+    laborer_phone: Optional[str] = None
 
 class ContractPublic(ContractBase):
     id: int
@@ -146,6 +182,8 @@ class ContractPublic(ContractBase):
     laborer_name: Optional[str] = None
     customer_name: Optional[str] = None
     creator_name: Optional[str] = None
+    days_remaining: Optional[int] = None  # Số ngày còn hiệu lực
+    replacements_remaining: Optional[int] = None  # Số lần đổi còn lại
 
 class Contract(ContractBase, table=True):
     id: Optional[int] = Field(default=None, primary_key=True)

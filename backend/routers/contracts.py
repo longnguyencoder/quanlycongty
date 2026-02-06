@@ -5,23 +5,292 @@ import shutil
 import io
 import pandas as pd
 from fastapi import APIRouter, Depends, HTTPException, Query, UploadFile, File
-from fastapi.responses import StreamingResponse
+from fastapi.responses import StreamingResponse, FileResponse
 from sqlmodel import Session, select, func, or_
 from sqlalchemy.orm import selectinload, joinedload
 from database import get_session
-from models import Contract, ContractBase, ContractPublic, User, UserRole, Laborer, Customer, LaborerStatus, ContractStatus, ContractType, AuditAction, Transaction, Invoice
+from models import Contract, ContractBase, ContractPublic, User, UserRole, Laborer, Customer, LaborerStatus, ContractStatus, ContractType, ContractSubType, ContractCategory, ContractDuration, AuditAction, Transaction, Invoice
 from auth import get_current_user
 from utils.audit import log_audit
+from utils.dates import format_date_vn, get_date_parts
+from docxtpl import DocxTemplate
 
 router = APIRouter(prefix="/contracts", tags=["contracts"])
 
-
-# Get absolute path to backend directory
+# Directory constants
 BACKEND_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+TEMPLATES_DIR = os.path.join(BACKEND_DIR, "static", "templates")
+CONTRACTS_DIR = os.path.join(BACKEND_DIR, "static", "contracts")
 UPLOAD_DIR = os.path.join(BACKEND_DIR, "static", "contracts")
 os.makedirs(UPLOAD_DIR, exist_ok=True)
 
+# Helper functions for contract management
+def get_max_replacements(duration: ContractDuration) -> int:
+    """Trả về số lần đổi tối đa theo thời hạn (Số người = Số lần đổi + 1)"""
+    mapping = {
+        ContractDuration.ONE_DAY: 0,           # 1 người
+        ContractDuration.THIRTY_DAYS: 2,       # 3 người (người gốc + 2 lần đổi)
+        ContractDuration.FORTY_FIVE_DAYS: 3,   # 4 người (người gốc + 3 lần đổi)
+        ContractDuration.NINETY_DAYS: 4        # 5 người (người gốc + 4 lần đổi)
+    }
+    return mapping.get(duration, 0)
+
+def get_duration_days(duration: ContractDuration) -> int:
+    """Trả về số ngày của thời hạn"""
+    mapping = {
+        ContractDuration.ONE_DAY: 1,
+        ContractDuration.THIRTY_DAYS: 30,
+        ContractDuration.FORTY_FIVE_DAYS: 45,
+        ContractDuration.NINETY_DAYS: 90
+    }
+    return mapping.get(duration, 0)
+
+def calculate_days_remaining(contract_date: datetime, duration: ContractDuration, now_date: Optional[datetime] = None) -> int:
+    """Tính số ngày còn hiệu lực so với một mốc thời gian (mặc định là hiện tại)"""
+    if not contract_date or not duration:
+        return 0
+    if now_date is None:
+        now_date = datetime.now()
+        
+    duration_days = get_duration_days(duration)
+    elapsed = (now_date - contract_date).days
+    return max(0, duration_days - elapsed)
+
+
+
+@router.get("/available-for-replacement")
+def get_available_for_replacement(
+    current_user: User = Depends(get_current_user),
+    session: Session = Depends(get_session)
+):
+    """Lấy danh sách hợp đồng có thể đổi hoặc bảo lưu"""
+    query = select(Contract).options(
+        selectinload(Contract.customer),
+        selectinload(Contract.laborer)
+    ).where(
+        Contract.status == ContractStatus.ACTIVE,
+        Contract.duration != None,
+        Contract.duration != ContractDuration.ONE_DAY
+    )
+    
+    # Permission check
+    if current_user.role not in [UserRole.SUPER_ADMIN, UserRole.ADMIN]:
+        query = query.where(Contract.created_by == current_user.id)
+    
+    contracts = session.exec(query).all()
+    
+    # Filter by days remaining and replacement count
+    available = []
+    for c in contracts:
+        days_remaining = calculate_days_remaining(c.contract_date, c.duration)
+        # Proactive fix: if max_replacements is missing or 0 but it's a 30/45/90 day contract, calculate it
+        max_reps = c.max_replacements or 0
+        rep_count = c.replacement_count or 0
+        
+        if max_reps == 0 and c.duration and c.duration != ContractDuration.ONE_DAY:
+            max_reps = get_max_replacements(c.duration)
+            
+        replacements_remaining = max_reps - rep_count
+        
+        if days_remaining > 0:
+            available.append({
+                "id": c.id,
+                "code": c.code,
+                "name": c.name,
+                "type": c.type,
+                "category": c.category,
+                "duration": c.duration,
+                "contract_date": c.contract_date,
+                "customer_id": c.customer_id,
+                "laborer_id": c.laborer_id,
+                "customer_name": c.customer.name if c.customer else None,
+                "laborer_name": c.laborer.name if c.laborer else None,
+                "customer_phone": c.customer_phone,
+                "laborer_phone": c.laborer_phone,
+                "days_remaining": days_remaining,
+                "replacements_remaining": replacements_remaining,
+                "max_replacements": max_reps,
+                "replacement_count": rep_count,
+                "can_replace": replacements_remaining > 0
+            })
+    
+    return available
+
+@router.post("/{parent_id}/replacement", response_model=Contract)
+def create_replacement_contract(
+    parent_id: int,
+    contract: ContractBase,
+    current_user: User = Depends(get_current_user),
+    session: Session = Depends(get_session)
+):
+    """Tạo hợp đồng đổi từ hợp đồng gốc"""
+    parent = session.get(Contract, parent_id)
+    if not parent:
+        raise HTTPException(status_code=404, detail="Hợp đồng gốc không tồn tại")
+    
+    # Check for duplicate contract code
+    existing_contract = session.exec(
+        select(Contract).where(Contract.code == contract.code)
+    ).first()
+    if existing_contract:
+        raise HTTPException(
+            status_code=400, 
+            detail=f"Mã hợp đồng '{contract.code}' đã tồn tại. Vui lòng sử dụng mã khác."
+        )
+    
+    # Validation: Check replacement count
+    if parent.replacement_count >= parent.max_replacements:
+        raise HTTPException(
+            status_code=400, 
+            detail=f"Hợp đồng đã hết số lần đổi ({parent.max_replacements} lần)"
+        )
+    
+    # Validation: Check days remaining
+    days_remaining = calculate_days_remaining(parent.contract_date, parent.duration)
+    if days_remaining <= 0:
+        raise HTTPException(
+            status_code=400, 
+            detail="Hợp đồng đã hết thời hạn hiệu lực"
+        )
+    
+    # Create new replacement contract
+    db_contract = Contract.from_orm(contract)
+    db_contract.sub_type = ContractSubType.REPLACEMENT
+    db_contract.parent_contract_id = parent_id
+    # Prioritize provided contract_date (manual input) over original parent date
+    db_contract.contract_date = db_contract.contract_date or parent.contract_date
+    db_contract.duration = parent.duration
+    db_contract.category = parent.category
+    db_contract.type = parent.type
+    db_contract.customer_id = parent.customer_id
+    db_contract.max_replacements = parent.max_replacements
+    # Use provided replacement_count if available (manual override), otherwise default to parent count + 1
+    if contract.replacement_count and contract.replacement_count > 0:
+        if contract.replacement_count > parent.max_replacements:
+            raise HTTPException(
+                status_code=400, 
+                detail=f"Số thứ tự lượt đổi ({contract.replacement_count}) không thể vượt quá giới hạn ({parent.max_replacements})"
+            )
+        db_contract.replacement_count = contract.replacement_count
+    else:
+        db_contract.replacement_count = parent.replacement_count + 1
+        
+    db_contract.created_by = current_user.id
+    
+    # Populate phone fields
+    if db_contract.customer_id:
+        customer = session.get(Customer, db_contract.customer_id)
+        if customer:
+            db_contract.customer_phone = customer.phone
+    
+    if db_contract.laborer_id:
+        laborer = session.get(Laborer, db_contract.laborer_id)
+        if laborer:
+            db_contract.laborer_phone = laborer.phone
+            # Update laborer status
+            laborer.status = LaborerStatus.WORKING
+            session.add(laborer)
+    
+    # Update parent contract
+    # Update parent contract to reflect the current sequence if higher
+    parent.replacement_count = max(parent.replacement_count, db_contract.replacement_count)
+    
+    session.add(db_contract)
+    session.add(parent)
+    session.commit()
+    session.refresh(db_contract)
+    
+    # Log audit
+    log_audit(
+        session=session,
+        user_id=current_user.id,
+        action=AuditAction.CREATE,
+        entity_type="contract",
+        entity_id=db_contract.id,
+        changes={
+            "contract_code": db_contract.code, 
+            "type": "REPLACEMENT", 
+            "parent_id": parent_id
+        }
+    )
+    
+    return db_contract
+
+@router.post("/{parent_id}/retention", response_model=Contract)
+def create_retention_contract(
+    parent_id: int,
+    contract: ContractBase,
+    current_user: User = Depends(get_current_user),
+    session: Session = Depends(get_session)
+):
+    """Tạo hợp đồng bảo lưu từ hợp đồng gốc"""
+    from datetime import timedelta
+    
+    parent = session.get(Contract, parent_id)
+    if not parent:
+        raise HTTPException(status_code=404, detail="Hợp đồng gốc không tồn tại")
+    
+    # Check for duplicate contract code
+    existing_contract = session.exec(
+        select(Contract).where(Contract.code == contract.code)
+    ).first()
+    if existing_contract:
+        raise HTTPException(
+            status_code=400, 
+            detail=f"Mã hợp đồng '{contract.code}' đã tồn tại. Vui lòng sử dụng mã khác."
+        )
+    
+    # Create new retention contract
+    db_contract = Contract.from_orm(contract)
+    db_contract.sub_type = ContractSubType.RETENTION
+    db_contract.parent_contract_id = parent_id
+    db_contract.contract_date = db_contract.contract_date or parent.contract_date  # Ưu tiên ngày ký mới nếu có, không thì lấy ngày gốc
+    
+    # Calculate retention deadline (30 days from signing date)
+    db_contract.retention_deadline = db_contract.contract_date + timedelta(days=30)
+    db_contract.duration = parent.duration
+    db_contract.category = parent.category
+    db_contract.type = parent.type
+    db_contract.customer_id = parent.customer_id
+    db_contract.created_by = current_user.id
+    
+    # Populate phone fields
+    if db_contract.customer_id:
+        customer = session.get(Customer, db_contract.customer_id)
+        if customer:
+            db_contract.customer_phone = customer.phone
+    
+    if db_contract.laborer_id:
+        laborer = session.get(Laborer, db_contract.laborer_id)
+        if laborer:
+            db_contract.laborer_phone = laborer.phone
+            # Update laborer status
+            laborer.status = LaborerStatus.WORKING
+            session.add(laborer)
+    
+    session.add(db_contract)
+    session.commit()
+    session.refresh(db_contract)
+    
+    # Log audit
+    log_audit(
+        session=session,
+        user_id=current_user.id,
+        action=AuditAction.CREATE,
+        entity_type="contract",
+        entity_id=db_contract.id,
+        changes={
+            "contract_code": db_contract.code, 
+            "type": "RETENTION", 
+            "parent_id": parent_id,
+            "retention_deadline": db_contract.retention_deadline.isoformat() if db_contract.retention_deadline else None
+        }
+    )
+    
+    return db_contract
+
 @router.get("/calendar")
+
 def get_calendar_events(
     start: datetime = Query(...),
     end: datetime = Query(...),
@@ -218,6 +487,8 @@ def read_contracts(
     customer_id: Optional[int] = Query(None),
     laborer_id: Optional[int] = Query(None),
     created_by: Optional[int] = Query(None),
+    sub_type: Optional[ContractSubType] = Query(None),
+    duration: Optional[ContractDuration] = Query(None),
     current_user: User = Depends(get_current_user),
     session: Session = Depends(get_session)
 ):
@@ -236,6 +507,12 @@ def read_contracts(
     
     if laborer_id:
         query = query.where(Contract.laborer_id == laborer_id)
+    
+    if sub_type:
+        query = query.where(Contract.sub_type == sub_type)
+        
+    if duration:
+        query = query.where(Contract.duration == duration)
     
     # Admin-only filter by creator
     if created_by and (current_user.role == UserRole.SUPER_ADMIN or current_user.role == UserRole.ADMIN):
@@ -280,6 +557,22 @@ def read_contracts(
         if contract.creator:
             public_contract.creator_name = contract.creator.full_name
         
+        # Calculate days remaining and replacements remaining
+        if contract.duration and contract.contract_date:
+            public_contract.days_remaining = calculate_days_remaining(contract.contract_date, contract.duration)
+        
+        # Proactive fix: if max_replacements is missing or 0 but it's a 30/45/90 day contract, calculate it
+        max_reps = contract.max_replacements or 0
+        rep_count = contract.replacement_count or 0
+        if max_reps == 0 and contract.duration and contract.duration != ContractDuration.ONE_DAY:
+            max_reps = get_max_replacements(contract.duration)
+            
+        public_contract.max_replacements = max_reps
+        public_contract.replacement_count = rep_count
+        
+        if max_reps > 0:
+            public_contract.replacements_remaining = max_reps - rep_count
+        
         results.append(public_contract)
         
     return {
@@ -288,6 +581,61 @@ def read_contracts(
         "offset": offset,
         "limit": limit
     }
+
+@router.get("/{contract_id}", response_model=ContractPublic)
+def read_contract(
+    contract_id: int,
+    current_user: User = Depends(get_current_user),
+    session: Session = Depends(get_session)
+):
+    query = select(Contract).options(
+        selectinload(Contract.laborer),
+        selectinload(Contract.customer),
+        selectinload(Contract.creator),
+        selectinload(Contract.transactions)
+    ).where(Contract.id == contract_id)
+    
+    contract = session.exec(query).first()
+    if not contract:
+        raise HTTPException(status_code=404, detail="Contract not found")
+        
+    # Permission check: Admin or Creator
+    if current_user.role not in [UserRole.SUPER_ADMIN, UserRole.ADMIN] and contract.created_by != current_user.id:
+        raise HTTPException(status_code=403, detail="Not authorized to see this contract")
+        
+    # Calculate totals
+    total_paid = sum(t.amount for t in contract.transactions)
+    
+    # Create public version
+    public_contract = ContractPublic.from_orm(contract)
+    public_contract.total_paid = total_paid
+    public_contract.remaining_balance = max(0, contract.value - total_paid)
+    
+    # Populate names
+    if contract.laborer:
+        public_contract.laborer_name = contract.laborer.name
+    if contract.customer:
+        public_contract.customer_name = contract.customer.name
+    if contract.creator:
+        public_contract.creator_name = contract.creator.full_name
+    
+    # Calculate days remaining and replacements remaining
+    if contract.duration and contract.contract_date:
+        public_contract.days_remaining = calculate_days_remaining(contract.contract_date, contract.duration)
+    
+    # Proactive fix: if max_replacements is missing or 0 but it's a 30/45/90 day contract, calculate it
+    max_reps = contract.max_replacements or 0
+    rep_count = contract.replacement_count or 0
+    if max_reps == 0 and contract.duration and contract.duration != ContractDuration.ONE_DAY:
+        max_reps = get_max_replacements(contract.duration)
+        
+    public_contract.max_replacements = max_reps
+    public_contract.replacement_count = rep_count
+    
+    if max_reps > 0:
+        public_contract.replacements_remaining = max_reps - rep_count
+        
+    return public_contract
 
 @router.post("/", response_model=Contract)
 def create_contract(
@@ -358,6 +706,22 @@ def create_contract(
     if not db_contract.contract_date:
         db_contract.contract_date = datetime.now()
     
+    # Handle new contract management fields
+    if db_contract.sub_type == ContractSubType.NEW and db_contract.duration:
+        # Set max_replacements based on duration
+        db_contract.max_replacements = get_max_replacements(db_contract.duration)
+    
+    # Populate denormalized phone fields for quick access
+    if db_contract.customer_id:
+        customer = session.get(Customer, db_contract.customer_id)
+        if customer:
+            db_contract.customer_phone = customer.phone
+    
+    if db_contract.laborer_id:
+        laborer = session.get(Laborer, db_contract.laborer_id)
+        if laborer:
+            db_contract.laborer_phone = laborer.phone
+    
     session.add(db_contract)
     session.commit()
     session.refresh(db_contract)
@@ -369,7 +733,7 @@ def create_contract(
         action=AuditAction.CREATE,
         entity_type="contract",
         entity_id=db_contract.id,
-        changes={"contract_code": db_contract.code, "type": db_contract.type}
+        changes={"contract_code": db_contract.code, "type": db_contract.type, "sub_type": db_contract.sub_type}
     )
     
     return db_contract
@@ -407,6 +771,266 @@ async def upload_contract_file(
     session.refresh(contract)
     
     return contract
+
+@router.get("/{contract_id}/export-data")
+def get_contract_export_data(
+    contract_id: int,
+    current_user: User = Depends(get_current_user),
+    session: Session = Depends(get_session)
+):
+    """Lấy dữ liệu hợp đồng để xuất ra Word template"""
+    contract = session.exec(
+        select(Contract)
+        .options(
+            selectinload(Contract.customer).selectinload(Customer.manager),  # Load customer's manager
+            selectinload(Contract.laborer).selectinload(Laborer.manager)  # Load laborer's manager
+        )
+        .where(Contract.id == contract_id)
+    ).first()
+    
+    if not contract:
+        raise HTTPException(status_code=404, detail="Hợp đồng không tồn tại")
+    
+    # Permission check
+    if current_user.role not in [UserRole.SUPER_ADMIN, UserRole.ADMIN]:
+        if contract.created_by != current_user.id:
+            raise HTTPException(status_code=403, detail="Bạn không có quyền xem hợp đồng này")
+    
+    # Calculate duration in days
+    duration_days = 0
+    if contract.duration:
+        duration_days = get_duration_days(contract.duration)
+    
+    # Calculate replacement count (Số người = Số lần đổi + 1)
+    # Aggressively recalculate based on duration for NEW contracts to override any old DB data
+    if contract.sub_type == ContractSubType.NEW and contract.duration:
+        people_count = get_max_replacements(contract.duration) + 1
+    else:
+        people_count = (contract.max_replacements or 0) + 1
+    
+    # Currency formatting: 3.000.000
+    formatted_value = "{:,.0f}".format(contract.value).replace(",", ".")
+    
+    print(f"DEBUG EXPORT: code={contract.code}, duration={contract.duration}, people={people_count}, value={formatted_value}")
+    
+    # Extract date components safely stripping time
+    ngay, thang, nam, nam_ngan = get_date_parts(contract.contract_date)
+    
+    # Get manager info
+    nv_phu_trach_khach_hang = ""
+    sdt_nv_khach_hang = ""
+    if contract.customer and contract.customer.manager:
+        nv_phu_trach_khach_hang = contract.customer.manager.full_name
+        sdt_nv_khach_hang = contract.customer.manager.phone
+    
+    nv_phu_trach_lao_dong = ""
+    sdt_nv_lao_dong = ""
+    if contract.laborer and contract.laborer.manager:
+        nv_phu_trach_lao_dong = contract.laborer.manager.full_name
+        sdt_nv_lao_dong = contract.laborer.manager.phone
+    
+    # Prepare export data
+    export_data = {
+        # Contract info
+        "ma_hop_dong": contract.code,
+        "so_ngay": duration_days,  # 30, 45, 90
+        "ngay_ky_hop_dong": format_date_vn(contract.contract_date),
+        
+        # Date components (riêng lẻ)
+        "ngay": ngay,
+        "thang": thang,
+        "nam": nam,
+        "nam_ngan": nam_ngan,  # VD: 26 (từ 2026)
+        
+        "so_nguoi_su_dung": people_count,
+        "so_tien": formatted_value,
+        
+        # Customer info
+        "ten_khach_hang": contract.customer.name if contract.customer else "",
+        "sdt_khach_hang": contract.customer_phone or (contract.customer.phone if contract.customer else ""),
+        "dia_chi_khach_hang": contract.customer.address if contract.customer else "",
+        
+        # Customer manager info
+        "nv_phu_trach_khach_hang": nv_phu_trach_khach_hang,
+        "sdt_nv_khach_hang": sdt_nv_khach_hang,
+        
+        # Laborer info
+        "ten_lao_dong": contract.laborer.name if contract.laborer else "",
+        "ngay_sinh_lao_dong": format_date_vn(contract.laborer.birth_date) if contract.laborer else "",
+        "so_cccd": contract.laborer.id_card_number if contract.laborer else "",
+        "ngay_cap_cccd": format_date_vn(contract.laborer.id_card_date) if contract.laborer else "",
+        "noi_cap_cccd": contract.laborer.id_card_place if contract.laborer else "",
+        "sdt_lao_dong": contract.laborer_phone or (contract.laborer.phone if contract.laborer else ""),
+        "sdt_nguoi_than": contract.laborer.relative_phone if contract.laborer else "",
+        "nguyen_quan": contract.laborer.hometown if contract.laborer else "",
+        "dia_chi_lao_dong": contract.laborer.address if contract.laborer else "",
+        
+        # Laborer manager info
+        "nv_phu_trach_lao_dong": nv_phu_trach_lao_dong,
+        "sdt_nv_lao_dong": sdt_nv_lao_dong,
+    }
+    
+    return export_data
+
+@router.get("/{contract_id}/generate-word")
+def generate_word_contract(
+    contract_id: int,
+    current_user: User = Depends(get_current_user),
+    session: Session = Depends(get_session)
+):
+    """Tạo file Word hợp đồng với dữ liệu đã điền sẵn"""
+    # Get contract data
+    contract = session.exec(
+        select(Contract)
+        .options(
+            selectinload(Contract.customer).selectinload(Customer.manager),
+            selectinload(Contract.laborer).selectinload(Laborer.manager)
+        )
+        .where(Contract.id == contract_id)
+    ).first()
+    
+    if not contract:
+        raise HTTPException(status_code=404, detail="Hợp đồng không tồn tại")
+    
+    # Permission check
+    if current_user.role not in [UserRole.SUPER_ADMIN, UserRole.ADMIN]:
+        if contract.created_by != current_user.id:
+            raise HTTPException(status_code=403, detail="Bạn không có quyền xem hợp đồng này")
+    
+    # Calculate duration in days
+    duration_days = 0
+    if contract.duration:
+        duration_days = get_duration_days(contract.duration)
+    
+    # Get current date parts for "ngày ... tháng ... năm ..." at the top
+    # Use contract_date if provided, otherwise today
+    current_date = contract.contract_date or datetime.now()
+    # Explicitly ensure we are using the user-selected date if it exists
+    ngay, thang, nam, nam_ngan = get_date_parts(current_date)
+    
+    # Also provide specific signing date variables to avoid any ambiguity in templates
+    ngay_ky, thang_ky, nam_ky = "", "", ""
+    if contract.contract_date:
+        ngay_ky, thang_ky, nam_ky, _ = get_date_parts(contract.contract_date)
+    else:
+        ngay_ky, thang_ky, nam_ky = ngay, thang, nam
+    
+    # Original contract details (for replacement/retention)
+    ngay_goc, thang_goc, nam_goc, nam_gan_goc = "", "", "", ""
+    thoi_han_goc = 0
+    hieu_luc_con_lai = 0
+    so_nguoi_con_lai = 0
+    
+    if contract.parent_contract_id:
+        parent = session.get(Contract, contract.parent_contract_id)
+        if parent:
+            ngay_goc, thang_goc, nam_goc, nam_gan_goc = get_date_parts(parent.contract_date)
+            thoi_han_goc = get_duration_days(parent.duration) if parent.duration else 0
+            # Tính hiệu lực còn lại TẠI THỜI ĐIỂM KÝ HĐ MỚI
+            hieu_luc_con_lai = calculate_days_remaining(parent.contract_date, parent.duration, now_date=current_date)
+    # Calculate replacement sequence and remaining slots
+    total_people = (contract.max_replacements or 0) + 1
+    if contract.sub_type == ContractSubType.NEW:
+        luot_doi_thu = 0
+    else:
+        # For REPLACEMENT contracts, replacement_count IS the sequence number (1, 2, ...)
+        # If it was saved as 0 previously, we can try to infer it from the code suffix or similar, 
+        # but going forward it will be parent.replacement_count + 1
+        luot_doi_thu = contract.replacement_count or 0
+        
+    so_nguoi_con_lai = total_people - (luot_doi_thu + 1)
+    people_count = total_people  # Total allowed uses
+
+    formatted_value = "{:,.0f}".format(contract.value).replace(",", ".")
+    
+    # Get manager info
+    nv_phu_trach_khach_hang = ""
+    sdt_nv_khach_hang = ""
+    if contract.customer and contract.customer.manager:
+        nv_phu_trach_khach_hang = contract.customer.manager.full_name
+        sdt_nv_khach_hang = contract.customer.manager.phone
+    
+    nv_phu_trach_lao_dong = ""
+    sdt_nv_lao_dong = ""
+    if contract.laborer and contract.laborer.manager:
+        nv_phu_trach_lao_dong = contract.laborer.manager.full_name
+        sdt_nv_lao_dong = contract.laborer.manager.phone
+    
+    # Prepare context for Word template
+    context = {
+        "ma_hop_dong": contract.code,
+        "so_ngay": duration_days,
+        "ngay_ky_hop_dong": format_date_vn(contract.contract_date),
+        "ngay": ngay,
+        "thang": thang,
+        "nam": nam,
+        "nam_ngan": nam_ngan,
+        "ngay_ky": ngay_ky,
+        "thang_ky": thang_ky,
+        "nam_ky": nam_ky,
+        "so_nguoi_su_dung": people_count,
+        "luot_doi_thu": luot_doi_thu,
+        "so_nguoi_con_lai": max(0, so_nguoi_con_lai),
+        "so_tien": formatted_value,
+        "ten_khach_hang": contract.customer.name if contract.customer else "",
+        "sdt_khach_hang": contract.customer_phone or (contract.customer.phone if contract.customer else ""),
+        "dia_chi_khach_hang": contract.customer.address if contract.customer else "",
+        "nv_phu_trach_khach_hang": nv_phu_trach_khach_hang,
+        "sdt_nv_khach_hang": sdt_nv_khach_hang,
+        "ten_lao_dong": contract.laborer.name if contract.laborer else "",
+        "ngay_sinh_lao_dong": format_date_vn(contract.laborer.birth_date) if contract.laborer else "",
+        "so_cccd": contract.laborer.id_card_number if contract.laborer else "",
+        "ngay_cap_cccd": format_date_vn(contract.laborer.id_card_date) if contract.laborer else "",
+        "noi_cap_cccd": contract.laborer.id_card_place if contract.laborer else "",
+        "sdt_lao_dong": contract.laborer_phone or (contract.laborer.phone if contract.laborer else ""),
+        "sdt_nguoi_than": contract.laborer.relative_phone if contract.laborer else "",
+        "nguyen_quan": contract.laborer.hometown if contract.laborer else "",
+        "dia_chi_lao_dong": contract.laborer.address if contract.laborer else "",
+        "nv_phu_trach_lao_dong": nv_phu_trach_lao_dong,
+        "sdt_nv_lao_dong": sdt_nv_lao_dong,
+        "ngay_goc": ngay_goc,
+        "thang_goc": thang_goc,
+        "nam_goc": nam_goc,
+        "nam_gan_goc": nam_gan_goc,
+        "thoi_han_goc": thoi_han_goc,
+        "hieu_luc_con_lai": hieu_luc_con_lai,
+    }
+    
+    try:
+        # Find the latest template file
+        template_files = [f for f in os.listdir(TEMPLATES_DIR) if f.endswith('.docx')]
+        if not template_files:
+            raise HTTPException(status_code=404, detail="Không tìm thấy mẫu hợp đồng. Vui lòng upload mẫu vào /static/templates/")
+        
+        # Use the latest template
+        template_files.sort(reverse=True)
+        template_filename = template_files[0]
+        template_path = os.path.join(TEMPLATES_DIR, template_filename)
+        
+        # Load and render template
+        doc = DocxTemplate(template_path)
+        doc.render(context)
+        
+        # Save output
+        output_filename = f"HD_{contract.code}_{int(datetime.now().timestamp())}.docx"
+        output_path = os.path.join(CONTRACTS_DIR, output_filename)
+        doc.save(output_path)
+        
+        # Update contract file_path
+        contract.file_path = f"/static/contracts/{output_filename}"
+        session.add(contract)
+        session.commit()
+        
+        # Return file
+        return FileResponse(
+            path=output_path,
+            filename=output_filename,
+            media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+        )
+        
+    except Exception as e:
+        print(f"Error generating Word contract: {e}")
+        raise HTTPException(status_code=500, detail=f"Lỗi khi tạo hợp đồng: {str(e)}")
 
 @router.get("/{contract_id}-invoice")
 def generate_invoice(
@@ -522,6 +1146,10 @@ def update_contract(
     update_data = contract_update.dict(exclude_unset=True)
     for key, value in update_data.items():
         setattr(db_contract, key, value)
+        
+    # Recalculate max_replacements if duration changed (for NEW contracts)
+    if db_contract.sub_type == ContractSubType.NEW:
+        db_contract.max_replacements = get_max_replacements(db_contract.duration)
         
     # Manage Laborer Status Transitions
     if old_laborer_id != new_laborer_id:

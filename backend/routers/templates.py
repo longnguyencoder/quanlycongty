@@ -1,12 +1,14 @@
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form
 from sqlmodel import Session, select
+from sqlalchemy.orm import selectinload
 from database import get_session
-from models import ContractTemplate, User, Contract, Laborer, Customer
+from models import ContractTemplate, User, Contract, Laborer, Customer, ContractSubType, ContractDuration
 from auth import get_current_user
 import os
 import shutil
 from datetime import datetime
 from docxtpl import DocxTemplate
+from utils.dates import format_date_vn, get_date_parts
 
 router = APIRouter(prefix="/templates", tags=["templates"])
 
@@ -109,7 +111,14 @@ def generate_contract(
     session: Session = Depends(get_session)
 ):
     template = session.get(ContractTemplate, template_id)
-    contract = session.get(Contract, contract_id)
+    contract = session.exec(
+        select(Contract)
+        .options(
+            selectinload(Contract.customer).selectinload(Customer.manager),
+            selectinload(Contract.laborer).selectinload(Laborer.manager)
+        )
+        .where(Contract.id == contract_id)
+    ).first()
     
     if not template or not contract:
         raise HTTPException(status_code=404, detail="Not found")
@@ -117,41 +126,125 @@ def generate_contract(
     # Use contract_date if available for date placeholders, otherwise fallback to today
     doc_date = contract.contract_date or datetime.now()
     
+    # Calculate duration in days
+    from routers.contracts import get_duration_days, get_max_replacements
+    duration_days = 0
+    if contract.duration:
+        duration_days = get_duration_days(contract.duration)
+
+    # Calculate replacement sequence and remaining slots
+    # Standardize max_replacements with fallback for older contracts
+    effective_max_reps = contract.max_replacements or 0
+    if effective_max_reps == 0 and contract.duration and contract.duration != ContractDuration.ONE_DAY:
+        effective_max_reps = get_max_replacements(contract.duration)
+        
+    total_people = effective_max_reps + 1
+    if contract.sub_type == ContractSubType.NEW:
+        luot_doi_thu = 0
+    else:
+        luot_doi_thu = contract.replacement_count or 0
+        
+    so_nguoi_con_lai = total_people - (luot_doi_thu + 1)
+    people_count = total_people
+
+    formatted_value = "{:,.0f}".format(contract.value).replace(",", ".")
+
+    # Extract date components safely stripping time
+    ngay, thang, nam, nam_ngan = get_date_parts(doc_date)
+    
+    # Also provide specific signing date variables to avoid any ambiguity
+    ngay_ky, thang_ky, nam_ky = "", "", ""
+    if contract.contract_date:
+        ngay_ky, thang_ky, nam_ky, _ = get_date_parts(contract.contract_date)
+    else:
+        ngay_ky, thang_ky, nam_ky = ngay, thang, nam
+    
+    # Original contract details (for replacement/retention)
+    from routers.contracts import calculate_days_remaining
+    ngay_goc, thang_goc, nam_goc, nam_gan_goc = "", "", "", ""
+    thoi_han_goc = 0
+    hieu_luc_con_lai = 0
+    
+    # Date parts for retention deadline
+    ngay_han_bl, thang_han_bl, nam_han_bl = "", "", ""
+    if contract.sub_type == ContractSubType.RETENTION and contract.retention_deadline:
+        ngay_han_bl, thang_han_bl, nam_han_bl, _ = get_date_parts(contract.retention_deadline)
+    
+    if contract.parent_contract_id:
+        parent = session.get(Contract, contract.parent_contract_id)
+        if parent:
+            ngay_goc, thang_goc, nam_goc, nam_gan_goc = get_date_parts(parent.contract_date)
+            thoi_han_goc = get_duration_days(parent.duration) if parent.duration else 0
+            hieu_luc_con_lai = calculate_days_remaining(parent.contract_date, parent.duration, now_date=doc_date)
+    
+    # Get manager info
+    # Reload with relationships if needed (or assume they are preloaded from selectinload below)
+    nv_phu_trach_khach_hang = ""
+    sdt_nv_khach_hang = ""
+    if contract.customer and contract.customer.manager:
+        nv_phu_trach_khach_hang = contract.customer.manager.full_name
+        sdt_nv_khach_hang = contract.customer.manager.phone
+    
+    nv_phu_trach_lao_dong = ""
+    sdt_nv_lao_dong = ""
+    if contract.laborer and contract.laborer.manager:
+        nv_phu_trach_lao_dong = contract.laborer.manager.full_name
+        sdt_nv_lao_dong = contract.laborer.manager.phone
+        
     # Prepare Context with flattened structure for easier access in Docx
     context = {
-        "contract": contract,
-        "laborer": contract.laborer,
-        "customer": contract.customer,
-        "today": doc_date.strftime("%d/%m/%Y"),
-        "day": doc_date.strftime("%d"),
-        "month": doc_date.strftime("%m"),
-        "year": doc_date.strftime("%Y"),
-        "contract_date": doc_date.strftime("%d/%m/%Y"),
+        # Contract info
+        "ma_hop_dong": contract.code,
+        "so_ngay": duration_days,
+        "ngay_ky_hop_dong": format_date_vn(contract.contract_date),
         
-        # Flattened Helper Variables (Commonly used)
-        "contract_code": contract.code,
-        "contract_name": contract.name,
-        "contract_value": "{:,.0f}".format(contract.value).replace(",", "."),
-        "contract_start": contract.start_date.strftime("%d/%m/%Y"),
-        "contract_end": contract.end_date.strftime("%d/%m/%Y") if contract.end_date else "...",
+        # Date components
+        "ngay": ngay,
+        "thang": thang,
+        "nam": nam,
+        "nam_ngan": nam_ngan,
+        "ngay_ky": ngay_ky,
+        "thang_ky": thang_ky,
+        "nam_ky": nam_ky,
+        "luot_doi_thu": luot_doi_thu,
+        "so_nguoi_con_lai": max(0, so_nguoi_con_lai),
         
-        "laborer_name": contract.laborer.name.upper() if contract.laborer else "...",
-        "laborer_bod": contract.laborer.birth_date if contract.laborer and contract.laborer.birth_date else "...",
-        "laborer_gender": contract.laborer.gender if contract.laborer else "...",
-        "laborer_phone": contract.laborer.phone if contract.laborer else "...",
-        "laborer_address": contract.laborer.address if contract.laborer else "...",
-        "laborer_birth_date": contract.laborer.birth_date if contract.laborer and contract.laborer.birth_date else "...",
+        # Retention deadline parts
+        "ngay_han_bl": ngay_han_bl,
+        "thang_han_bl": thang_han_bl,
+        "nam_han_bl": nam_han_bl,
         
-        "laborer_relative_phone": contract.laborer.relative_phone if contract.laborer and contract.laborer.relative_phone else "...",
+        "so_nguoi_su_dung": people_count,
+        "so_tien": formatted_value,
+        "contract_value": formatted_value, # Keeping old field for compatibility
         
-        "laborer_id_card": contract.laborer.id_card_number if contract.laborer and contract.laborer.id_card_number else "....................", 
-        "laborer_id_card_date": contract.laborer.id_card_date if contract.laborer and contract.laborer.id_card_date else "...",
-        "laborer_id_card_place": contract.laborer.id_card_place if contract.laborer and contract.laborer.id_card_place else "...",
-        "laborer_hometown": contract.laborer.hometown if contract.laborer and contract.laborer.hometown else "...",
+        "ngay_goc": ngay_goc,
+        "thang_goc": thang_goc,
+        "nam_goc": nam_goc,
+        "nam_gan_goc": nam_gan_goc,
+        "thoi_han_goc": thoi_han_goc,
+        "hieu_luc_con_lai": hieu_luc_con_lai,
         
-        "customer_name": contract.customer.name.upper() if contract.customer else "...",
-        "customer_phone": contract.customer.phone if contract.customer else "...",
-        "customer_address": contract.customer.address if contract.customer else "...",
+        
+        # Customer info
+        "ten_khach_hang": contract.customer.name if contract.customer else "",
+        "sdt_khach_hang": contract.customer_phone or (contract.customer.phone if contract.customer else ""),
+        "dia_chi_khach_hang": contract.customer.address if contract.customer else "",
+        "nv_phu_trach_khach_hang": nv_phu_trach_khach_hang,
+        "sdt_nv_khach_hang": sdt_nv_khach_hang,
+        
+        # Laborer info
+        "ten_lao_dong": contract.laborer.name if contract.laborer else "",
+        "ngay_sinh_lao_dong": format_date_vn(contract.laborer.birth_date) if contract.laborer else "",
+        "so_cccd": contract.laborer.id_card_number if contract.laborer else "",
+        "ngay_cap_cccd": format_date_vn(contract.laborer.id_card_date) if contract.laborer else "",
+        "noi_cap_cccd": contract.laborer.id_card_place if contract.laborer else "",
+        "sdt_lao_dong": contract.laborer_phone or (contract.laborer.phone if contract.laborer else ""),
+        "sdt_nguoi_than": contract.laborer.relative_phone if contract.laborer else "",
+        "nguyen_quan": contract.laborer.hometown if contract.laborer else "",
+        "dia_chi_lao_dong": contract.laborer.address if contract.laborer else "",
+        "nv_phu_trach_lao_dong": nv_phu_trach_lao_dong,
+        "sdt_nv_lao_dong": sdt_nv_lao_dong,
     }
     
     try:

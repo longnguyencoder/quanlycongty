@@ -24,7 +24,10 @@ import {
     ChevronRight,
     Loader2,
     Upload,
-    FileSpreadsheet
+    FileSpreadsheet,
+    UserPlus,
+    Archive,
+    History
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 
@@ -68,6 +71,8 @@ const Contracts = () => {
     const PAGE_SIZE = 10;
     const [isExporting, setIsExporting] = useState(false);
     const [isImporting, setIsImporting] = useState(false);
+    const [filterSubType, setFilterSubType] = useState('ALL'); // 'ALL', 'NEW', 'REPLACEMENT', 'RETENTION'
+    const [filterDuration, setFilterDuration] = useState('ALL'); // 'ALL', 'THIRTY_DAYS', 'FORTY_FIVE_DAYS', 'NINETY_DAYS'
 
     const isAdmin = user?.role === 'SUPER_ADMIN' || user?.role === 'ADMIN';
     const [users, setUsers] = useState([]);
@@ -123,8 +128,16 @@ const Contracts = () => {
         value: '',
         terms: '',
         status: 'ACTIVE',
-        contract_date: ''
+        contract_date: '',
+        // New fields for contract management
+        sub_type: 'NEW',
+        category: '',
+        duration: '',
+        parent_contract_id: null
     });
+
+    // State for available contracts (for replacement/retention)
+    const [availableContracts, setAvailableContracts] = useState([]);
 
     useEffect(() => {
         const handler = setTimeout(() => {
@@ -161,7 +174,7 @@ const Contracts = () => {
 
     useEffect(() => {
         fetchContracts();
-    }, [activeTab, currentPage, debouncedSearchTerm, selectedCreator]);
+    }, [activeTab, currentPage, debouncedSearchTerm, selectedCreator, filterSubType, filterDuration]);
 
     useEffect(() => {
         fetchResources();
@@ -173,6 +186,25 @@ const Contracts = () => {
         }
     }, [isAdmin]);
 
+    // Fetch available contracts when sub_type changes to REPLACEMENT or RETENTION
+    useEffect(() => {
+        if (formData.sub_type === 'REPLACEMENT' || formData.sub_type === 'RETENTION') {
+            fetchAvailableContracts();
+        }
+    }, [formData.sub_type]);
+
+    const fetchAvailableContracts = async () => {
+        try {
+            console.log('Fetching available contracts for replacement/retention...');
+            const { data } = await client.get('/contracts/available-for-replacement');
+            console.log('Available contracts:', data);
+            setAvailableContracts(data);
+        } catch (error) {
+            console.error("Failed to fetch available contracts", error);
+            alert("Lỗi khi tải danh sách hợp đồng: " + (error.response?.data?.detail || error.message));
+        }
+    };
+
     const fetchContracts = async () => {
         setLoading(true);
         try {
@@ -183,7 +215,9 @@ const Contracts = () => {
                     offset,
                     limit: PAGE_SIZE,
                     search: debouncedSearchTerm || undefined,
-                    created_by: selectedCreator || undefined
+                    created_by: selectedCreator || undefined,
+                    sub_type: filterSubType !== 'ALL' ? filterSubType : undefined,
+                    duration: filterDuration !== 'ALL' ? filterDuration : undefined
                 }
             });
             setContracts(data.items);
@@ -244,8 +278,26 @@ const Contracts = () => {
                 const { data } = await client.put(`/contracts/${editingId}`, payload);
                 contractId = data.id;
             } else {
-                const { data } = await client.post('/contracts/', payload);
-                contractId = data.id;
+                // Route to appropriate endpoint based on sub_type
+                if (formData.sub_type === 'REPLACEMENT') {
+                    if (!formData.parent_contract_id) {
+                        alert("Vui lòng chọn hợp đồng gốc để đổi");
+                        return;
+                    }
+                    const { data } = await client.post(`/contracts/${formData.parent_contract_id}/replacement`, payload);
+                    contractId = data.id;
+                } else if (formData.sub_type === 'RETENTION') {
+                    if (!formData.parent_contract_id) {
+                        alert("Vui lòng chọn hợp đồng gốc để bảo lưu");
+                        return;
+                    }
+                    const { data } = await client.post(`/contracts/${formData.parent_contract_id}/retention`, payload);
+                    contractId = data.id;
+                } else {
+                    // NEW contract
+                    const { data } = await client.post('/contracts/', payload);
+                    contractId = data.id;
+                }
             }
 
             // 2. Upload File if exists
@@ -258,10 +310,89 @@ const Contracts = () => {
             setShowModal(false);
             resetForm();
             fetchContracts();
+
+            // Show success message with print option
+            const message = editingId ? "Đã cập nhật hợp đồng thành công!" : "Đã tạo hợp đồng thành công!";
+
+            if (contractId) {
+                try {
+                    const { data: createdContract } = await client.get(`/contracts/${contractId}`);
+
+                    if (createdContract.file_path) {
+                        const shouldPrint = window.confirm(`${message}\n\nBạn có muốn xem/in hợp đồng ngay không?`);
+                        if (shouldPrint) {
+                            window.open(getAbsoluteUrl(createdContract.file_path), '_blank');
+                        }
+                    } else {
+                        const shouldGenerate = window.confirm(`${message}\n\nHợp đồng chưa có file đính kèm. Bạn có muốn tạo file Word từ mẫu có sẵn không?`);
+                        if (shouldGenerate) {
+                            handleOpenTemplateModal(createdContract);
+                        }
+                    }
+                } catch (fetchErr) {
+                    console.error("Failed to fetch created contract details", fetchErr);
+                    alert(message);
+                }
+            } else {
+                alert(message);
+            }
         } catch (error) {
             console.error("Submit error", error);
             alert("Lỗi khi xử lý hợp đồng: " + (error.response?.data?.detail || error.message));
         }
+    };
+
+    const handleReplacementShortcut = async (parent) => {
+        if (parent.replacements_remaining <= 0) {
+            alert(`Hợp đồng đã hết lần đổi (Đã dùng ${parent.replacement_count}/${parent.max_replacements} lần).`);
+            return;
+        }
+        if (parent.days_remaining <= 0) {
+            alert("Hợp đồng đã quá hạn hiệu lực, không thể đổi.");
+            return;
+        }
+
+        setEditingId(null);
+        setFormData({
+            ...formData,
+            code: `${parent.code}-D${(parent.replacement_count || 0) + 1}`,
+            name: `Đổi: ${parent.name}`,
+            sub_type: 'REPLACEMENT',
+            parent_contract_id: parent.id,
+            customer_id: parent.customer_id || '',
+            laborer_id: '', // Reset laborer for replacement
+            value: parent.value,
+            category: parent.category,
+            duration: parent.duration,
+            contract_date: parent.contract_date ? parent.contract_date.split('T')[0] : '',
+            start_date: new Date().toISOString().split('T')[0],
+            replacement_count: (parent.replacement_count || 0) + 1
+        });
+        setShowModal(true);
+    };
+
+    const handleRetentionShortcut = async (parent) => {
+        if (parent.days_remaining <= 0) {
+            alert("Hợp đồng đã quá hạn hiệu lực, không thể bảo lưu.");
+            return;
+        }
+
+        setEditingId(null);
+        setFormData({
+            ...formData,
+            code: `${parent.code}-BL`,
+            name: `Bảo lưu: ${parent.name}`,
+            sub_type: 'RETENTION',
+            parent_contract_id: parent.id,
+            customer_id: parent.customer_id || '',
+            laborer_id: parent.laborer_id || '',
+            value: 0,
+            category: parent.category,
+            duration: parent.duration,
+            contract_date: parent.contract_date ? parent.contract_date.split('T')[0] : '',
+            start_date: new Date().toISOString().split('T')[0]
+        });
+        setShowModal(true);
     };
 
     const handleEdit = (contract) => {
@@ -277,7 +408,12 @@ const Contracts = () => {
             value: contract.value,
             terms: contract.terms || '',
             status: contract.status,
-            contract_date: contract.contract_date ? new Date(contract.contract_date).toISOString().split('T')[0] : ''
+            contract_date: contract.contract_date ? new Date(contract.contract_date).toISOString().split('T')[0] : '',
+            sub_type: contract.sub_type || 'NEW',
+            category: contract.category || '',
+            duration: contract.duration || '',
+            parent_contract_id: contract.parent_contract_id || null,
+            replacement_count: contract.replacement_count || 0
         });
         setShowModal(true);
     };
@@ -331,7 +467,13 @@ const Contracts = () => {
             end_date: '',
             value: '',
             terms: '',
-            status: 'ACTIVE'
+            status: 'ACTIVE',
+            contract_date: '',
+            sub_type: 'NEW',
+            category: '',
+            duration: '',
+            parent_contract_id: null,
+            replacement_count: 0
         });
         setSelectedFile(null);
         setEditingId(null);
@@ -494,6 +636,43 @@ const Contracts = () => {
                 )}
             </div>
 
+            {/* Category & Duration Filter Row */}
+            <div className="flex flex-wrap items-center gap-4 mb-6">
+                <div className="flex gap-1 bg-white p-1 rounded-xl border border-gray-200 overflow-x-auto shadow-sm no-scrollbar">
+                    {[
+                        { id: 'ALL', label: 'Tất cả loại' },
+                        { id: 'NEW', label: 'Hợp đồng mới' },
+                        { id: 'REPLACEMENT', label: 'Thay đổi' },
+                        { id: 'RETENTION', label: 'Bảo lưu' }
+                    ].map(sub => (
+                        <button
+                            key={sub.id}
+                            onClick={() => { setFilterSubType(sub.id); setCurrentPage(1); }}
+                            className={`px-4 py-1.5 rounded-lg font-bold text-[10px] uppercase whitespace-nowrap tracking-wider transition-all ${filterSubType === sub.id ? 'bg-primary text-white shadow-sm' : 'text-gray-400 hover:text-gray-600 hover:bg-gray-50'}`}
+                        >
+                            {sub.label}
+                        </button>
+                    ))}
+                </div>
+
+                <div className="flex gap-1 bg-white p-1 rounded-xl border border-gray-200 overflow-x-auto shadow-sm no-scrollbar">
+                    {[
+                        { id: 'ALL', label: 'Mọi thời hạn' },
+                        { id: 'THIRTY_DAYS', label: '30 Ngày' },
+                        { id: 'FORTY_FIVE_DAYS', label: '45 Ngày' },
+                        { id: 'NINETY_DAYS', label: '90 Ngày' }
+                    ].map(dur => (
+                        <button
+                            key={dur.id}
+                            onClick={() => { setFilterDuration(dur.id); setCurrentPage(1); }}
+                            className={`px-4 py-1.5 rounded-lg font-bold text-[10px] uppercase whitespace-nowrap tracking-wider transition-all ${filterDuration === dur.id ? 'bg-emerald-500 text-white shadow-sm' : 'text-gray-400 hover:text-gray-600 hover:bg-gray-50'}`}
+                        >
+                            {dur.label}
+                        </button>
+                    ))}
+                </div>
+            </div>
+
             {/* Table Section */}
             <div className="bg-white rounded-xl shadow-sm border border-gray-200 overflow-hidden min-h-[400px]">
                 {loading ? (
@@ -517,8 +696,8 @@ const Contracts = () => {
                                 <th className="px-6 py-4">{activeTab === 'CUSTOMER' ? 'Đối tác Khách hàng' : 'Nhân sự thực hiện'}</th>
                                 <th className="px-6 py-4 text-right">Giá trị HĐ</th>
                                 <th className="px-6 py-4 text-right text-emerald-600">Đã thanh toán</th>
-                                <th className="px-6 py-4 text-right text-red-500">Còn lại</th>
-                                <th className="px-6 py-4">Trạng thái</th>
+                                <th className="px-6 py-4">Sơ đồ/Phí</th>
+                                <th className="px-6 py-4">Hiệu lực</th>
                                 <th className="px-6 py-4">Người tạo</th>
                                 <th className="px-6 py-4 text-right">Thao tác</th>
                             </tr>
@@ -572,12 +751,45 @@ const Contracts = () => {
                                         </div>
                                     </td>
                                     <td className="px-6 py-4">
-                                        <div className="flex flex-col gap-1">
-                                            <span className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase tracking-wider w-fit ${getStatusColor(c.status)}`}>
-                                                {c.status === 'ACTIVE' ? 'Đang chạy' : c.status === 'COMPLETED' ? 'Hoàn thành' : 'Đã hủy'}
-                                            </span>
-                                            {c.remaining_balance > 0 && (
-                                                <span className="text-[9px] font-bold text-red-500 uppercase tracking-tighter">Công nợ</span>
+                                        <div className="flex flex-col gap-1.5">
+                                            <div className="flex items-center gap-2">
+                                                <span className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase tracking-wider ${getStatusColor(c.status)}`}>
+                                                    {c.status === 'ACTIVE' ? 'Đang chạy' : c.status === 'COMPLETED' ? 'Hoàn thành' : 'Đã hủy'}
+                                                </span>
+                                                {c.remaining_balance > 0 && (
+                                                    <span className="text-[9px] font-bold text-red-500 bg-red-50 px-1 rounded border border-red-100 uppercase">Nợ</span>
+                                                )}
+                                            </div>
+                                            <div className="text-[10px] font-bold text-gray-500">
+                                                C: {c.remaining_balance?.toLocaleString()} đ
+                                            </div>
+                                        </div>
+                                    </td>
+                                    <td className="px-6 py-4">
+                                        <div className="space-y-1">
+                                            <div className="flex items-center gap-2">
+                                                <Calendar size={12} className="text-gray-400" />
+                                                <span className={`text-[11px] font-bold ${c.days_remaining <= 5 ? 'text-red-500 animate-pulse' : 'text-primary'}`}>
+                                                    {c.days_remaining} ngày
+                                                </span>
+                                            </div>
+                                            {c.sub_type === 'NEW' && c.max_replacements > 0 && (
+                                                <div className="flex items-center gap-2">
+                                                    <History size={12} className="text-gray-400" />
+                                                    <span className="text-[10px] font-bold text-gray-600">
+                                                        Đổi: {c.replacement_count}/{c.max_replacements}
+                                                    </span>
+                                                </div>
+                                            )}
+                                            {c.sub_type === 'REPLACEMENT' && (
+                                                <div className="text-[10px] font-bold text-amber-600 bg-amber-50 px-1 rounded border border-amber-100 w-fit">
+                                                    HĐ Đổi
+                                                </div>
+                                            )}
+                                            {c.sub_type === 'RETENTION' && (
+                                                <div className="text-[10px] font-bold text-indigo-600 bg-indigo-50 px-1 rounded border border-indigo-100 w-fit">
+                                                    Bảo lưu
+                                                </div>
                                             )}
                                         </div>
                                     </td>
@@ -604,6 +816,24 @@ const Contracts = () => {
 
                                             {(user?.role === 'SUPER_ADMIN' || c.created_by === user?.id) && (
                                                 <>
+                                                    {c.status === 'ACTIVE' && c.sub_type === 'NEW' && (
+                                                        <>
+                                                            <button
+                                                                onClick={() => handleReplacementShortcut(c)}
+                                                                className="p-2 text-gray-400 hover:text-primary transition-all"
+                                                                title="Đổi lao động"
+                                                            >
+                                                                <UserPlus size={16} />
+                                                            </button>
+                                                            <button
+                                                                onClick={() => handleRetentionShortcut(c)}
+                                                                className="p-2 text-gray-400 hover:text-indigo-500 transition-all"
+                                                                title="Bảo lưu hợp đồng"
+                                                            >
+                                                                <Archive size={16} />
+                                                            </button>
+                                                        </>
+                                                    )}
                                                     <button onClick={() => handleQuickPayment(c)} className="p-2 text-gray-400 hover:text-emerald-500 transition-all" title="Ghi nhận thanh toán">
                                                         <CreditCard size={16} />
                                                     </button>
@@ -691,10 +921,160 @@ const Contracts = () => {
                                         disabled
                                         className="w-full bg-gray-100 border border-gray-300 rounded-lg p-3 font-bold text-gray-500 outline-none"
                                         value={formData.name}
-                                        placeholder="Tên hợp đồng sẽ được tạo tự động..."
                                     />
                                 </div>
                             </div>
+
+                            {/* Sub-Type Selection */}
+                            <div className="mb-6">
+                                <label className="block text-xs font-bold text-gray-700 uppercase tracking-wider mb-3">Loại hợp đồng</label>
+                                <div className="grid grid-cols-3 gap-2">
+                                    <button
+                                        type="button"
+                                        disabled={!!editingId}
+                                        onClick={() => setFormData({ ...formData, sub_type: 'NEW', parent_contract_id: null })}
+                                        className={`py-3 px-4 rounded-lg font-bold text-sm transition-all ${formData.sub_type === 'NEW' ? 'bg-primary text-white shadow-md' : 'bg-gray-100 text-gray-600 hover:bg-gray-200'} ${editingId ? 'opacity-70 cursor-not-allowed' : ''}`}
+                                    >
+                                        Hợp đồng mới
+                                    </button>
+                                    <button
+                                        type="button"
+                                        disabled={!!editingId}
+                                        onClick={() => setFormData({ ...formData, sub_type: 'REPLACEMENT' })}
+                                        className={`py-3 px-4 rounded-lg font-bold text-sm transition-all ${formData.sub_type === 'REPLACEMENT' ? 'bg-primary text-white shadow-md' : 'bg-gray-100 text-gray-600 hover:bg-gray-200'} ${editingId ? 'opacity-70 cursor-not-allowed' : ''}`}
+                                    >
+                                        Hợp đồng đổi
+                                    </button>
+                                    <button
+                                        type="button"
+                                        disabled={!!editingId}
+                                        onClick={() => setFormData({ ...formData, sub_type: 'RETENTION' })}
+                                        className={`py-3 px-4 rounded-lg font-bold text-sm transition-all ${formData.sub_type === 'RETENTION' ? 'bg-primary text-white shadow-md' : 'bg-gray-100 text-gray-600 hover:bg-gray-200'} ${editingId ? 'opacity-70 cursor-not-allowed' : ''}`}
+                                    >
+                                        Hợp đồng bảo lưu
+                                    </button>
+                                </div>
+                            </div>
+
+                            {/* Category Selection - Only for NEW contracts */}
+                            {formData.sub_type === 'NEW' && (
+                                <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                                    <div>
+                                        <label className="block text-xs font-bold text-gray-700 uppercase tracking-wider mb-2">Phân loại hợp đồng</label>
+                                        <select
+                                            required
+                                            value={formData.category}
+                                            onChange={e => setFormData({ ...formData, category: e.target.value })}
+                                            className="w-full bg-white border border-gray-300 focus:border-primary rounded-lg p-3 font-bold outline-none appearance-none cursor-pointer"
+                                        >
+                                            <option value="">-- Chọn phân loại --</option>
+                                            <option value="THREE_PARTY">Hợp đồng 3 bên</option>
+                                            <option value="BILINGUAL">Hợp đồng song ngữ</option>
+                                            <option value="REGULAR">Hợp đồng thường xuyên</option>
+                                            <option value="TWO_PARTY">Hợp đồng 2 bên</option>
+                                        </select>
+                                    </div>
+
+                                    <div>
+                                        <label className="block text-xs font-bold text-gray-700 uppercase tracking-wider mb-2">Thời hạn hợp đồng</label>
+                                        <select
+                                            required
+                                            value={formData.duration}
+                                            onChange={e => setFormData({ ...formData, duration: e.target.value })}
+                                            className="w-full bg-white border border-gray-300 focus:border-primary rounded-lg p-3 font-bold outline-none appearance-none cursor-pointer"
+                                        >
+                                            <option value="">-- Chọn thời hạn --</option>
+                                            <option value="ONE_DAY">1 ngày (Không được đổi)</option>
+                                            <option value="THIRTY_DAYS">30 ngày (Đổi được 3 người)</option>
+                                            <option value="FORTY_FIVE_DAYS">45 ngày (Đổi được 4 người)</option>
+                                            <option value="NINETY_DAYS">90 ngày (Đổi được 5 người)</option>
+                                        </select>
+                                    </div>
+                                </div>
+                            )}
+
+                            {/* Parent Contract Selection - For REPLACEMENT or RETENTION */}
+                            {(formData.sub_type === 'REPLACEMENT' || formData.sub_type === 'RETENTION') && (
+                                <div className="mb-6">
+                                    <label className="block text-xs font-bold text-gray-700 uppercase tracking-wider mb-2">
+                                        Chọn hợp đồng gốc {formData.sub_type === 'REPLACEMENT' ? '(để đổi)' : '(để bảo lưu)'}
+                                    </label>
+                                    <select
+                                        required
+                                        value={formData.parent_contract_id || ''}
+                                        onChange={e => {
+                                            const parentId = parseInt(e.target.value);
+                                            const parent = availableContracts.find(c => c.id === parentId);
+                                            const nextTurn = parent ? (parent.replacement_count || 0) + 1 : 0;
+                                            setFormData({
+                                                ...formData,
+                                                parent_contract_id: parentId,
+                                                customer_id: parent?.customer_id || formData.customer_id,
+                                                laborer_id: parent?.laborer_id || formData.laborer_id,
+                                                replacement_count: formData.sub_type === 'REPLACEMENT' ? nextTurn : 0,
+                                                code: (formData.sub_type === 'REPLACEMENT' && parent) ? `${parent.code}-D${nextTurn}` : formData.code
+                                            });
+                                        }}
+                                        className="w-full bg-white border border-gray-300 focus:border-primary rounded-lg p-3 font-bold outline-none appearance-none cursor-pointer"
+                                    >
+                                        <option value="">-- Chọn hợp đồng --</option>
+                                        {availableContracts.map(c => (
+                                            <option key={c.id} value={c.id} disabled={formData.sub_type === 'REPLACEMENT' && !c.can_replace}>
+                                                {c.code} - {c.name}
+                                                {formData.sub_type === 'REPLACEMENT' && ` (Còn ${c.replacements_remaining} lần đổi, ${c.days_remaining} ngày)`}
+                                                {formData.sub_type === 'RETENTION' && ` (Còn ${c.days_remaining} ngày)`}
+                                            </option>
+                                        ))}
+                                    </select>
+                                    {formData.parent_contract_id && (() => {
+                                        const parent = availableContracts.find(c => c.id === formData.parent_contract_id);
+                                        if (!parent) return null;
+
+                                        const maxReps = parent.max_replacements || 0;
+                                        const options = [];
+                                        for (let i = 1; i <= maxReps; i++) {
+                                            options.push(i);
+                                        }
+
+                                        return (
+                                            <>
+                                                <div className="mt-4">
+                                                    <label className="block text-xs font-bold text-gray-700 uppercase tracking-wider mb-2">Chọn lượt đổi thứ mấy</label>
+                                                    <select
+                                                        required
+                                                        value={formData.replacement_count}
+                                                        onChange={e => {
+                                                            const turn = parseInt(e.target.value);
+                                                            const parent = availableContracts.find(c => c.id === formData.parent_contract_id);
+                                                            const newCode = parent ? `${parent.code}-D${turn}` : formData.code;
+                                                            setFormData({ ...formData, replacement_count: turn, code: newCode });
+                                                        }}
+                                                        className="w-full bg-blue-50 border border-blue-200 focus:border-primary rounded-lg p-3 font-bold outline-none"
+                                                    >
+                                                        <option value="0">-- Chọn lượt đổi --</option>
+                                                        {options.map(opt => (
+                                                            <option key={opt} value={opt}>Lượt đổi lần thứ {opt}</option>
+                                                        ))}
+                                                    </select>
+                                                    <p className="mt-1 text-[10px] text-blue-600 font-medium italic">
+                                                        * Lượt 1 sẽ còn 1 người, lượt cuối sẽ còn 0 người dự phòng.
+                                                    </p>
+                                                </div>
+
+                                                <div className="mt-3 p-3 bg-blue-50 border border-blue-200 rounded-lg">
+                                                    <div className="text-xs font-bold text-blue-900 mb-2">Thông tin hợp đồng gốc:</div>
+                                                    <div className="grid grid-cols-2 gap-2 text-xs">
+                                                        <div><span className="text-gray-500">Khách hàng:</span> <span className="font-bold">{parent.customer_name}</span></div>
+                                                        <div><span className="text-gray-500">SĐT KH:</span> <span className="font-bold">{parent.customer_phone}</span></div>
+                                                        <div><span className="text-gray-500">Lao động:</span> <span className="font-bold">{parent.laborer_name || 'Chưa gán'}</span></div>
+                                                        <div><span className="text-gray-500">SĐT LĐ:</span> <span className="font-bold">{parent.laborer_phone || 'N/A'}</span></div>
+                                                    </div>
+                                                </div>
+                                            </>
+                                        );
+                                    })()}
+                                </div>
+                            )}
 
                             <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
                                 <div>
@@ -706,16 +1086,8 @@ const Contracts = () => {
                                         onChange={e => setFormData({ ...formData, contract_date: e.target.value })}
                                     />
                                 </div>
-                                <div>
-                                    <label className="block text-xs font-bold text-gray-700 uppercase tracking-wider mb-2">Giá trị hợp đồng (VNĐ)</label>
-                                    <input
-                                        required
-                                        type="number"
-                                        className="w-full bg-white border border-gray-300 focus:border-primary rounded-lg p-3 font-bold outline-none transition-all placeholder:font-normal"
-                                        value={formData.value}
-                                        onChange={e => setFormData({ ...formData, value: e.target.value })}
-                                        placeholder="VD: 15000000"
-                                    />
+                                <div className="invisible">
+                                    {/* Spacer for alignment after removing duplicate value field */}
                                 </div>
                             </div>
 
@@ -812,6 +1184,16 @@ const Contracts = () => {
                                         <option value="CANCELLED">Đã hủy bỏ</option>
                                     </select>
                                 </div>
+                            </div>
+
+                            <div>
+                                <label className="block text-xs font-bold text-gray-700 uppercase tracking-wider mb-2">Ghi chú / Điều khoản bổ sung</label>
+                                <textarea
+                                    className="w-full bg-white border border-gray-300 focus:border-primary rounded-lg p-3 font-medium outline-none transition-all h-24 resize-none"
+                                    value={formData.terms}
+                                    onChange={e => setFormData({ ...formData, terms: e.target.value })}
+                                    placeholder="Nhập ghi chú hoặc các điều khoản đặc biệt của hợp đồng..."
+                                />
                             </div>
 
                             <div className="bg-gray-50 p-6 rounded-xl border border-gray-200">
