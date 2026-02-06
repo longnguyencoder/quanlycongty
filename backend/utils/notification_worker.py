@@ -49,11 +49,23 @@ def check_expiring_contracts():
         session.commit()
         logger.info(f"Checked and created {len(expiring)} notifications for expiring contracts.")
 
+def run_daily_tasks():
+    """Run all automated background tasks"""
+    from routers.contracts import reconcile_contracts
+    with Session(engine) as session:
+        # 1. Reconcile expired contracts
+        completed_count = reconcile_contracts(session)
+        if completed_count > 0:
+            logger.info(f"Automatically completed {completed_count} expired contracts.")
+        
+        # 2. Check for expiring notifications
+        check_expiring_contracts()
+
 def start_notification_worker():
     scheduler = BackgroundScheduler()
-    # Check every day at 8:00 AM (or just every 24 hours for now)
-    scheduler.add_job(check_expiring_contracts, 'interval', hours=24)
-    # Run once at startup
-    scheduler.add_job(check_expiring_contracts, 'date', run_date=datetime.now() + timedelta(seconds=10))
+    # Run once at startup (with slight delay)
+    scheduler.add_job(run_daily_tasks, 'date', run_date=datetime.now() + timedelta(seconds=10))
+    # Run every 24 hours
+    scheduler.add_job(run_daily_tasks, 'interval', hours=24)
     scheduler.start()
     logger.info("Notification worker started.")

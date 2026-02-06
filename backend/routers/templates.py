@@ -1,11 +1,13 @@
+from typing import Optional, List
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form
 from sqlmodel import Session, select
 from sqlalchemy.orm import selectinload
 from database import get_session
-from models import ContractTemplate, User, Contract, Laborer, Customer, ContractSubType, ContractDuration
+from models import ContractTemplate, User, Contract, Laborer, Customer, ContractSubType, ContractDuration, ContractCategory
 from auth import get_current_user
 import os
 import shutil
+import re
 from datetime import datetime
 from docxtpl import DocxTemplate
 from utils.dates import format_date_vn, get_date_parts
@@ -21,6 +23,13 @@ CONTRACTS_DIR = os.path.join(BACKEND_DIR, "static", "contracts")
 os.makedirs(UPLOAD_DIR, exist_ok=True)
 os.makedirs(CONTRACTS_DIR, exist_ok=True)
 
+def sanitize_filename(name):
+    """Simple cleanup for filenames"""
+    # Replace spaces and common special chars
+    s = str(name).strip().replace(' ', '_')
+    # Remove non-alphanumeric except underscores and dashes
+    return re.sub(r'[^\w\-]', '', s)
+
 
 @router.get("/")
 def get_templates(session: Session = Depends(get_session)):
@@ -30,6 +39,7 @@ def get_templates(session: Session = Depends(get_session)):
 async def upload_template(
     file: UploadFile = File(...),
     name: str = Form(...),
+    category: Optional[ContractCategory] = Form(None),
     current_user: User = Depends(get_current_user),
     session: Session = Depends(get_session)
 ):
@@ -43,6 +53,7 @@ async def upload_template(
     template = ContractTemplate(
         name=name,
         filename=safe_filename,
+        category=category,
         uploaded_by=current_user.id
     )
     session.add(template)
@@ -74,6 +85,7 @@ def delete_template(
 async def update_template(
     template_id: int,
     name: str = Form(None),
+    category: Optional[ContractCategory] = Form(None),
     file: UploadFile = File(None),
     session: Session = Depends(get_session)
 ):
@@ -83,6 +95,9 @@ async def update_template(
         
     if name:
         template.name = name
+    
+    if category:
+        template.category = category
         
     if file:
         # 1. Remove old file
@@ -256,7 +271,8 @@ def generate_contract(
         tpl.render(context)
         
         # Save
-        output_filename = f"HD_{contract.code}_{int(datetime.now().timestamp())}.docx"
+        clean_customer_name = sanitize_filename(contract.customer.name) if contract.customer else "KH"
+        output_filename = f"HD_{contract.code}_{clean_customer_name}_{int(datetime.now().timestamp())}.docx"
         output_path = os.path.join(CONTRACTS_DIR, output_filename)
         tpl.save(output_path)
         

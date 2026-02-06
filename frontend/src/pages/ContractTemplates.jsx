@@ -11,6 +11,7 @@ const ContractTemplates = () => {
 
     // Form state
     const [newTemplateName, setNewTemplateName] = useState('');
+    const [selectedCategory, setSelectedCategory] = useState('');
     const [selectedFile, setSelectedFile] = useState(null);
 
     useEffect(() => {
@@ -39,9 +40,11 @@ const ContractTemplates = () => {
         if (template) {
             setEditingTemplate(template);
             setNewTemplateName(template.name);
+            setSelectedCategory(template.category || '');
         } else {
             setEditingTemplate(null);
             setNewTemplateName('');
+            setSelectedCategory('');
         }
         setSelectedFile(null);
         setShowUploadModal(true);
@@ -63,6 +66,9 @@ const ContractTemplates = () => {
             setUploading(true);
             const formData = new FormData();
             formData.append('name', newTemplateName);
+            if (selectedCategory) {
+                formData.append('category', selectedCategory);
+            }
             if (selectedFile) {
                 formData.append('file', selectedFile);
             }
@@ -149,6 +155,14 @@ const ContractTemplates = () => {
                                     </div>
                                 </div>
                                 <h3 className="font-bold text-gray-900 mb-1">{tpl.name}</h3>
+                                {tpl.category && (
+                                    <div className="text-[10px] font-bold text-primary bg-primary/5 px-2 py-0.5 rounded border border-primary/10 w-fit mb-3 uppercase tracking-wider">
+                                        {tpl.category === 'TWO_PARTY' ? '2 Bên' :
+                                            tpl.category === 'THREE_PARTY' ? '3 Bên' :
+                                                tpl.category === 'BILINGUAL' ? 'Song ngữ' :
+                                                    tpl.category === 'REGULAR' ? 'Thường xuyên' : tpl.category}
+                                    </div>
+                                )}
                                 <p className="text-xs text-gray-500 mb-4 truncate">{tpl.filename}</p>
                                 <div className="text-[10px] text-gray-400 uppercase tracking-wider font-bold pt-4 border-t border-gray-100 flex justify-between">
                                     <span>WORD DOCX</span>
@@ -181,9 +195,24 @@ const ContractTemplates = () => {
                                     value={newTemplateName}
                                     onChange={(e) => setNewTemplateName(e.target.value)}
                                     placeholder="Ví dụ: Hợp đồng thử việc..."
-                                    className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-primary/20 focus:border-primary outline-none"
+                                    className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-primary/20 focus:border-primary outline-none font-bold"
                                     required
                                 />
+                            </div>
+                            <div>
+                                <label className="block text-sm font-bold text-gray-700 mb-1">Phân loại mẫu</label>
+                                <select
+                                    value={selectedCategory}
+                                    onChange={(e) => setSelectedCategory(e.target.value)}
+                                    className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-primary/20 focus:border-primary outline-none font-bold"
+                                    required
+                                >
+                                    <option value="">-- Chọn loại mẫu --</option>
+                                    <option value="TWO_PARTY">Hợp đồng 2 bên</option>
+                                    <option value="THREE_PARTY">Hợp đồng 3 bên</option>
+                                    <option value="BILINGUAL">Hợp đồng song ngữ</option>
+                                    <option value="REGULAR">Hợp đồng thường xuyên</option>
+                                </select>
                             </div>
                             <div>
                                 <label className="block text-sm font-bold text-gray-700 mb-1">

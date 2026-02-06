@@ -174,6 +174,11 @@ class ContractBase(SQLModel):
     # Denormalized phone fields for quick access
     customer_phone: Optional[str] = None
     laborer_phone: Optional[str] = None
+    
+    # Detailed contract info for Word templates
+    job_description: Optional[str] = None
+    working_time: Optional[str] = None
+    salary: Optional[str] = None
 
 class ContractPublic(ContractBase):
     id: int
@@ -296,6 +301,7 @@ class ContractTemplate(SQLModel, table=True):
     id: Optional[int] = Field(default=None, primary_key=True)
     name: str
     filename: str
+    category: Optional[ContractCategory] = Field(default=None)
     uploaded_by: int = Field(foreign_key="user.id")
     created_at: datetime = Field(default_factory=datetime.utcnow)
 

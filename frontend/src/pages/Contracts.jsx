@@ -29,6 +29,7 @@ import {
     Archive,
     History
 } from 'lucide-react';
+import SearchableSelect from '../components/ui/SearchableSelect';
 import { useAuth } from '../contexts/AuthContext';
 
 const getAbsoluteUrl = (path) => {
@@ -73,6 +74,7 @@ const Contracts = () => {
     const [isImporting, setIsImporting] = useState(false);
     const [filterSubType, setFilterSubType] = useState('ALL'); // 'ALL', 'NEW', 'REPLACEMENT', 'RETENTION'
     const [filterDuration, setFilterDuration] = useState('ALL'); // 'ALL', 'THIRTY_DAYS', 'FORTY_FIVE_DAYS', 'NINETY_DAYS'
+    const [filterCategory, setFilterCategory] = useState('ALL'); // Added for Contract Category filter
 
     const isAdmin = user?.role === 'SUPER_ADMIN' || user?.role === 'ADMIN';
     const [users, setUsers] = useState([]);
@@ -81,15 +83,54 @@ const Contracts = () => {
     const handleOpenTemplateModal = async (contract) => {
         setSelectedContractForTemplate(contract);
         setShowTemplateModal(true);
-        // Fetch templates if empty
+
+        // Define naming patterns for sub-types
+        const subTypePatterns = {
+            'NEW': ['mới', 'new'],
+            'REPLACEMENT': ['đổi', 'thay thế', 'replacement'],
+            'RETENTION': ['bảo lưu', 'retention']
+        };
+
+        const performSelection = (allTemplates) => {
+            if (!allTemplates || allTemplates.length === 0) return;
+
+            // 1. Filter by category first
+            const filtered = allTemplates.filter(t => !contract.category || t.category === contract.category);
+            if (filtered.length === 0) {
+                setSelectedTemplate(null);
+                return;
+            }
+
+            // 2. Try to find the best match by name
+            const patterns = subTypePatterns[contract.sub_type] || [];
+            let bestMatch = filtered.find(t =>
+                patterns.some(p => t.name.toLowerCase().includes(p.toLowerCase()))
+            );
+
+            // 3. Fallback: if only one template in this category, select it
+            if (!bestMatch && filtered.length === 1) {
+                bestMatch = filtered[0];
+            }
+
+            // 4. Ultimate fallback: first template in the filtered list
+            if (!bestMatch) {
+                bestMatch = filtered[0];
+            }
+
+            setSelectedTemplate(bestMatch.id);
+        };
+
         if (templates.length === 0) {
             try {
                 const res = await client.get('/templates/');
-                setTemplates(res.data);
-                if (res.data.length > 0) setSelectedTemplate(res.data[0].id);
+                const fetchedTemplates = res.data;
+                setTemplates(fetchedTemplates);
+                performSelection(fetchedTemplates);
             } catch (err) {
                 console.error("Failed to fetch templates", err);
             }
+        } else {
+            performSelection(templates);
         }
     };
 
@@ -146,7 +187,33 @@ const Contracts = () => {
         return () => clearTimeout(handler);
     }, [searchTerm]);
 
-    // Auto-generate Contract Name
+    // Auto-calculate end_date based on duration and contract_date
+    useEffect(() => {
+        if (!formData.duration) return;
+
+        // Use contract_date if provided, otherwise default to today
+        const baseDate = formData.contract_date ? new Date(formData.contract_date) : new Date();
+
+        let daysToAdd = 0;
+        switch (formData.duration) {
+            case 'ONE_DAY': daysToAdd = 1; break;
+            case 'THIRTY_DAYS': daysToAdd = 30; break;
+            case 'FORTY_FIVE_DAYS': daysToAdd = 45; break;
+            case 'NINETY_DAYS': daysToAdd = 90; break;
+            default: return;
+        }
+
+        const calculatedEndDate = new Date(baseDate);
+        calculatedEndDate.setDate(baseDate.getDate() + daysToAdd);
+
+        setFormData(prev => ({
+            ...prev,
+            start_date: baseDate.toISOString().split('T')[0],
+            end_date: calculatedEndDate.toISOString().split('T')[0]
+        }));
+
+    }, [formData.duration, formData.contract_date]);
+
     useEffect(() => {
         if (!formData.code) {
             // Wait for code
@@ -174,7 +241,7 @@ const Contracts = () => {
 
     useEffect(() => {
         fetchContracts();
-    }, [activeTab, currentPage, debouncedSearchTerm, selectedCreator, filterSubType, filterDuration]);
+    }, [activeTab, currentPage, debouncedSearchTerm, selectedCreator, filterSubType, filterDuration, filterCategory]);
 
     useEffect(() => {
         fetchResources();
@@ -217,7 +284,8 @@ const Contracts = () => {
                     search: debouncedSearchTerm || undefined,
                     created_by: selectedCreator || undefined,
                     sub_type: filterSubType !== 'ALL' ? filterSubType : undefined,
-                    duration: filterDuration !== 'ALL' ? filterDuration : undefined
+                    duration: filterDuration !== 'ALL' ? filterDuration : undefined,
+                    category: filterCategory !== 'ALL' ? filterCategory : undefined
                 }
             });
             setContracts(data.items);
@@ -671,6 +739,24 @@ const Contracts = () => {
                         </button>
                     ))}
                 </div>
+
+                <div className="flex gap-1 bg-white p-1 rounded-xl border border-gray-200 overflow-x-auto shadow-sm no-scrollbar">
+                    {[
+                        { id: 'ALL', label: 'Tất cả hình thức' },
+                        { id: 'TWO_PARTY', label: '2 Bên' },
+                        { id: 'THREE_PARTY', label: '3 Bên' },
+                        { id: 'BILINGUAL', label: 'Song ngữ' },
+                        { id: 'REGULAR', label: 'Thường xuyên' }
+                    ].map(cat => (
+                        <button
+                            key={cat.id}
+                            onClick={() => { setFilterCategory(cat.id); setCurrentPage(1); }}
+                            className={`px-4 py-1.5 rounded-lg font-bold text-[10px] uppercase whitespace-nowrap tracking-wider transition-all ${filterCategory === cat.id ? 'bg-indigo-500 text-white shadow-sm' : 'text-gray-400 hover:text-gray-600 hover:bg-gray-50'}`}
+                        >
+                            {cat.label}
+                        </button>
+                    ))}
+                </div>
             </div>
 
             {/* Table Section */}
@@ -984,10 +1070,9 @@ const Contracts = () => {
                                             className="w-full bg-white border border-gray-300 focus:border-primary rounded-lg p-3 font-bold outline-none appearance-none cursor-pointer"
                                         >
                                             <option value="">-- Chọn thời hạn --</option>
-                                            <option value="ONE_DAY">1 ngày (Không được đổi)</option>
-                                            <option value="THIRTY_DAYS">30 ngày (Đổi được 3 người)</option>
-                                            <option value="FORTY_FIVE_DAYS">45 ngày (Đổi được 4 người)</option>
-                                            <option value="NINETY_DAYS">90 ngày (Đổi được 5 người)</option>
+                                            <option value="THIRTY_DAYS">30 ngày (Đổi được 2 người)</option>
+                                            <option value="FORTY_FIVE_DAYS">45 ngày (Đổi được 3 người)</option>
+                                            <option value="NINETY_DAYS">90 ngày (Đổi được 4 người)</option>
                                         </select>
                                     </div>
                                 </div>
@@ -999,9 +1084,10 @@ const Contracts = () => {
                                     <label className="block text-xs font-bold text-gray-700 uppercase tracking-wider mb-2">
                                         Chọn hợp đồng gốc {formData.sub_type === 'REPLACEMENT' ? '(để đổi)' : '(để bảo lưu)'}
                                     </label>
-                                    <select
+                                    <SearchableSelect
                                         required
-                                        value={formData.parent_contract_id || ''}
+                                        placeholder="-- Chọn hợp đồng gốc --"
+                                        value={formData.parent_contract_id}
                                         onChange={e => {
                                             const parentId = parseInt(e.target.value);
                                             const parent = availableContracts.find(c => c.id === parentId);
@@ -1015,17 +1101,15 @@ const Contracts = () => {
                                                 code: (formData.sub_type === 'REPLACEMENT' && parent) ? `${parent.code}-D${nextTurn}` : formData.code
                                             });
                                         }}
-                                        className="w-full bg-white border border-gray-300 focus:border-primary rounded-lg p-3 font-bold outline-none appearance-none cursor-pointer"
-                                    >
-                                        <option value="">-- Chọn hợp đồng --</option>
-                                        {availableContracts.map(c => (
-                                            <option key={c.id} value={c.id} disabled={formData.sub_type === 'REPLACEMENT' && !c.can_replace}>
-                                                {c.code} - {c.name}
-                                                {formData.sub_type === 'REPLACEMENT' && ` (Còn ${c.replacements_remaining} lần đổi, ${c.days_remaining} ngày)`}
-                                                {formData.sub_type === 'RETENTION' && ` (Còn ${c.days_remaining} ngày)`}
-                                            </option>
-                                        ))}
-                                    </select>
+                                        options={availableContracts.map(c => ({
+                                            value: c.id,
+                                            label: `${c.code} - ${c.name}`,
+                                            subLabel: formData.sub_type === 'REPLACEMENT'
+                                                ? `Còn ${c.replacements_remaining} lần đổi, ${c.days_remaining} ngày`
+                                                : `Còn ${c.days_remaining} ngày`,
+                                            disabled: formData.sub_type === 'REPLACEMENT' && !c.can_replace
+                                        }))}
+                                    />
                                     {formData.parent_contract_id && (() => {
                                         const parent = availableContracts.find(c => c.id === formData.parent_contract_id);
                                         if (!parent) return null;
@@ -1086,8 +1170,12 @@ const Contracts = () => {
                                         onChange={e => setFormData({ ...formData, contract_date: e.target.value })}
                                     />
                                 </div>
-                                <div className="invisible">
-                                    {/* Spacer for alignment after removing duplicate value field */}
+                                <div className="hidden">
+                                    <input
+                                        type="date"
+                                        value={formData.start_date}
+                                        onChange={e => setFormData({ ...formData, start_date: e.target.value })}
+                                    />
                                 </div>
                             </div>
 
@@ -1096,47 +1184,42 @@ const Contracts = () => {
                                     <label className="block text-xs font-bold text-gray-700 uppercase tracking-wider mb-2">
                                         {formData.type === 'CUSTOMER' ? 'Khách hàng đối tác' : 'Nhân sự thực hiện'}
                                     </label>
-                                    <select
+                                    <SearchableSelect
                                         required
-                                        className="w-full bg-white border border-gray-300 focus:border-primary rounded-lg p-3 font-bold outline-none appearance-none cursor-pointer"
+                                        placeholder="-- Lựa chọn đối tượng --"
                                         value={formData.type === 'CUSTOMER' ? formData.customer_id : formData.laborer_id}
                                         onChange={e => setFormData({
                                             ...formData,
                                             [formData.type === 'CUSTOMER' ? 'customer_id' : 'laborer_id']: e.target.value
                                         })}
-                                    >
-                                        <option value="">-- Lựa chọn đối tượng --</option>
-                                        {formData.type === 'CUSTOMER' ? (
-                                            customers.map(c => <option key={c.id} value={c.id}>{c.name} ({c.phone})</option>)
+                                        options={formData.type === 'CUSTOMER' ? (
+                                            customers.map(c => ({ value: c.id, label: c.name, subLabel: c.phone }))
                                         ) : (
                                             laborers
                                                 .filter(l => l.status === 'AVAILABLE' || (editingId && l.id === parseInt(formData.laborer_id)))
-                                                .map(l => <option key={l.id} value={l.id}>{l.name} ({l.phone})</option>)
+                                                .map(l => ({ value: l.id, label: l.name, subLabel: l.phone }))
                                         )}
-                                    </select>
+                                    />
                                 </div>
 
                                 {formData.type === 'CUSTOMER' && (
                                     <div>
                                         <label className="block text-xs font-bold text-gray-700 uppercase tracking-wider mb-2">Gán Nhân sự thực hiện (Tùy chọn)</label>
-                                        <select
-                                            className="w-full bg-white border border-gray-300 focus:border-primary rounded-lg p-3 font-bold outline-none appearance-none cursor-pointer"
+                                        <SearchableSelect
+                                            placeholder="-- Không chọn --"
                                             value={formData.laborer_id}
                                             onChange={e => setFormData({ ...formData, laborer_id: e.target.value })}
-                                        >
-                                            <option value="">-- Không chọn --</option>
-                                            {laborers
+                                            options={laborers
                                                 .filter(l => l.status === 'AVAILABLE' || (editingId && l.id === parseInt(formData.laborer_id)))
-                                                .map(l => (
-                                                    <option key={l.id} value={l.id}>{l.name} - {l.skills}</option>
-                                                ))}
-                                        </select>
+                                                .map(l => ({ value: l.id, label: l.name, subLabel: `${l.skills || 'Không có kỹ năng'} - ${l.phone}` }))
+                                            }
+                                        />
                                     </div>
                                 )}
                             </div>
 
                             <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-                                <div>
+                                <div className="hidden">
                                     <label className="block text-xs font-bold text-gray-700 uppercase tracking-wider mb-2">Ngày bắt đầu</label>
                                     <input
                                         type="date"
@@ -1150,7 +1233,8 @@ const Contracts = () => {
                                     <label className="block text-xs font-bold text-gray-700 uppercase tracking-wider mb-2">Ngày kết thúc (Dự tính)</label>
                                     <input
                                         type="date"
-                                        className="w-full bg-white border border-gray-300 focus:border-primary rounded-lg p-3 font-bold outline-none transition-all"
+                                        readOnly
+                                        className="w-full bg-gray-50 border border-gray-200 focus:border-primary rounded-lg p-3 font-bold outline-none transition-all text-gray-500"
                                         value={formData.end_date}
                                         onChange={e => setFormData({ ...formData, end_date: e.target.value })}
                                     />
@@ -1162,12 +1246,15 @@ const Contracts = () => {
                                     <label className="block text-xs font-bold text-gray-700 uppercase tracking-wider mb-2">Giá trị hợp đồng (VNĐ)</label>
                                     <div className="relative">
                                         <input
-                                            type="number"
-                                            min="0"
+                                            type="text"
                                             required
                                             className="w-full bg-white border border-gray-300 focus:border-primary rounded-lg p-3 pl-10 font-bold text-lg text-primary outline-none transition-all"
-                                            value={formData.value}
-                                            onChange={e => setFormData({ ...formData, value: e.target.value })}
+                                            value={formData.value ? formData.value.toString().replace(/\B(?=(\d{3})+(?!\d))/g, ".") : ''}
+                                            onChange={e => {
+                                                const rawValue = e.target.value.replace(/\D/g, '');
+                                                setFormData({ ...formData, value: rawValue });
+                                            }}
+                                            placeholder="0"
                                         />
                                         <div className="absolute left-3.5 top-1/2 -track-y-1/2 -translate-y-1/2 text-gray-400 font-bold">₫</div>
                                     </div>
@@ -1196,19 +1283,7 @@ const Contracts = () => {
                                 />
                             </div>
 
-                            <div className="bg-gray-50 p-6 rounded-xl border border-gray-200">
-                                <label className="block text-xs font-bold text-gray-700 uppercase tracking-wider mb-3 flex items-center gap-2">
-                                    <Paperclip size={14} className="text-primary" />
-                                    Tài liệu đính kèm (PDF)
-                                </label>
-                                <input
-                                    type="file"
-                                    accept=".pdf"
-                                    onChange={handleFileChange}
-                                    className="block w-full text-xs font-bold file:mr-4 file:py-2 file:px-4 file:rounded file:border-0 file:text-[10px] file:font-bold file:uppercase file:bg-primary file:text-white hover:file:bg-primary-dark cursor-pointer transition-all"
-                                />
-                                <p className="text-[10px] mt-2.5 text-gray-500 font-medium italic">Hệ thống hỗ trợ lưu trữ tệp tin hợp đồng bản cứng dưới dạng PDF.</p>
-                            </div>
+                            {/* PDF Attachment Section Removed per user request */}
 
                             <div className="flex justify-end gap-3 pt-4 border-t border-gray-100">
                                 <button type="button" onClick={() => setShowModal(false)} className="px-5 py-2 text-xs font-bold uppercase tracking-wider text-gray-400 hover:text-gray-900 transition-colors">Đóng</button>
@@ -1241,11 +1316,15 @@ const Contracts = () => {
                                     <label className="block text-xs font-bold text-gray-700 uppercase tracking-wider mb-2">Số tiền thực thu (VNĐ)</label>
                                     <div className="relative">
                                         <input
-                                            type="number"
+                                            type="text"
                                             required
                                             className="w-full bg-white border border-gray-300 focus:border-emerald-500 rounded-lg p-3 pl-10 font-bold text-xl text-emerald-600 outline-none transition-all"
-                                            value={paymentFormData.amount}
-                                            onChange={e => setPaymentFormData({ ...paymentFormData, amount: e.target.value })}
+                                            value={paymentFormData.amount ? paymentFormData.amount.toString().replace(/\B(?=(\d{3})+(?!\d))/g, ".") : ''}
+                                            onChange={e => {
+                                                const rawValue = e.target.value.replace(/\D/g, '');
+                                                setPaymentFormData({ ...paymentFormData, amount: rawValue });
+                                            }}
+                                            placeholder="0"
                                         />
                                         <div className="absolute left-3.5 top-1/2 -track-y-1/2 -translate-y-1/2 text-gray-400 font-bold">₫</div>
                                     </div>
@@ -1298,9 +1377,12 @@ const Contracts = () => {
                                                 onChange={(e) => setSelectedTemplate(e.target.value)}
                                                 className="w-full p-2 border border-gray-300 rounded-lg text-sm font-medium focus:ring-2 focus:ring-primary/20 focus:border-primary outline-none"
                                             >
-                                                {templates.map(t => (
-                                                    <option key={t.id} value={t.id}>{t.name}</option>
-                                                ))}
+                                                <option value="">-- Chọn mẫu --</option>
+                                                {templates
+                                                    .filter(t => !selectedContractForTemplate?.category || t.category === selectedContractForTemplate.category)
+                                                    .map(t => (
+                                                        <option key={t.id} value={t.id}>{t.name}</option>
+                                                    ))}
                                             </select>
                                         </div>
                                         <div className="bg-blue-50 p-3 rounded text-xs text-blue-800">

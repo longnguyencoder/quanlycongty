@@ -3,7 +3,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlmodel import Session, select, func, or_
 from database import get_session
 from sqlalchemy.orm import selectinload
-from models import Invoice, InvoiceBase, InvoicePublic, InvoiceStatus, Contract, User, UserRole, ContractSubType, ContractDuration
+from models import Invoice, InvoiceBase, InvoicePublic, InvoiceStatus, Contract, User, UserRole, ContractSubType, ContractDuration, ContractCategory
 from auth import get_current_user
 from .invoice_schemas import InvoiceUpdate
 
@@ -17,6 +17,7 @@ def read_invoices(
     created_by: Optional[int] = Query(None),
     sub_type: Optional[ContractSubType] = Query(None),
     duration: Optional[ContractDuration] = Query(None),
+    category: Optional[ContractCategory] = Query(None),
     session: Session = Depends(get_session),
     current_user: User = Depends(get_current_user)
 ):
@@ -33,6 +34,9 @@ def read_invoices(
         
     if duration:
         query = query.where(Contract.duration == duration)
+        
+    if category:
+        query = query.where(Contract.category == category)
     
     # Search implementation
     if search:

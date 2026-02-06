@@ -39,6 +39,7 @@ const Invoices = () => {
     const [selectedCreator, setSelectedCreator] = useState('');
     const [filterSubType, setFilterSubType] = useState('ALL');
     const [filterDuration, setFilterDuration] = useState('ALL');
+    const [filterCategory, setFilterCategory] = useState('ALL');
 
     const [formData, setFormData] = useState({
         contract_id: '',
@@ -56,7 +57,7 @@ const Invoices = () => {
 
     useEffect(() => {
         fetchData();
-    }, [currentPage, debouncedSearchTerm, selectedCreator, filterSubType, filterDuration]);
+    }, [currentPage, debouncedSearchTerm, selectedCreator, filterSubType, filterDuration, filterCategory]);
 
     useEffect(() => {
         if (isAdmin) {
@@ -76,7 +77,8 @@ const Invoices = () => {
                         search: debouncedSearchTerm || undefined,
                         created_by: selectedCreator || undefined,
                         sub_type: filterSubType !== 'ALL' ? filterSubType : undefined,
-                        duration: filterDuration !== 'ALL' ? filterDuration : undefined
+                        duration: filterDuration !== 'ALL' ? filterDuration : undefined,
+                        category: filterCategory !== 'ALL' ? filterCategory : undefined
                     }
                 }),
                 client.get('/contracts/', { params: { limit: 1000 } }) // All contracts for dropdown
@@ -271,6 +273,24 @@ const Invoices = () => {
                             className={`px-4 py-1.5 rounded-lg font-bold text-[10px] uppercase whitespace-nowrap tracking-wider transition-all ${filterDuration === dur.id ? 'bg-emerald-500 text-white shadow-sm' : 'text-gray-400 hover:text-gray-600 hover:bg-gray-50'}`}
                         >
                             {dur.label}
+                        </button>
+                    ))}
+                </div>
+
+                <div className="flex gap-1 bg-white p-1 rounded-xl border border-gray-200 overflow-x-auto shadow-sm no-scrollbar">
+                    {[
+                        { id: 'ALL', label: 'Tất cả hình thức' },
+                        { id: 'TWO_PARTY', label: '2 Bên' },
+                        { id: 'THREE_PARTY', label: '3 Bên' },
+                        { id: 'BILINGUAL', label: 'Song ngữ' },
+                        { id: 'REGULAR', label: 'Thường xuyên' }
+                    ].map(cat => (
+                        <button
+                            key={cat.id}
+                            onClick={() => { setFilterCategory(cat.id); setCurrentPage(1); }}
+                            className={`px-4 py-1.5 rounded-lg font-bold text-[10px] uppercase whitespace-nowrap tracking-wider transition-all ${filterCategory === cat.id ? 'bg-indigo-500 text-white shadow-sm' : 'text-gray-400 hover:text-gray-600 hover:bg-gray-50'}`}
+                        >
+                            {cat.label}
                         </button>
                     ))}
                 </div>

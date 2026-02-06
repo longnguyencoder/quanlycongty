@@ -194,6 +194,15 @@ def create_replacement_contract(
     # Update parent contract
     # Update parent contract to reflect the current sequence if higher
     parent.replacement_count = max(parent.replacement_count, db_contract.replacement_count)
+    # Mark parent as completed since it's being replaced
+    parent.status = ContractStatus.COMPLETED
+    
+    # RESET OLD LABORER STATUS
+    if parent.laborer_id:
+        old_laborer = session.get(Laborer, parent.laborer_id)
+        if old_laborer:
+            old_laborer.status = LaborerStatus.AVAILABLE
+            session.add(old_laborer)
     
     session.add(db_contract)
     session.add(parent)
@@ -260,13 +269,16 @@ def create_retention_contract(
         if customer:
             db_contract.customer_phone = customer.phone
     
+    # RESET LABORER STATUS (Contract is paused/retained)
     if db_contract.laborer_id:
         laborer = session.get(Laborer, db_contract.laborer_id)
         if laborer:
-            db_contract.laborer_phone = laborer.phone
-            # Update laborer status
-            laborer.status = LaborerStatus.WORKING
+            laborer.status = LaborerStatus.AVAILABLE
             session.add(laborer)
+    
+    # Mark parent as completed (it's being retained/paused)
+    parent.status = ContractStatus.COMPLETED
+    session.add(parent)
     
     session.add(db_contract)
     session.commit()
@@ -489,6 +501,7 @@ def read_contracts(
     created_by: Optional[int] = Query(None),
     sub_type: Optional[ContractSubType] = Query(None),
     duration: Optional[ContractDuration] = Query(None),
+    category: Optional[ContractCategory] = Query(None),
     current_user: User = Depends(get_current_user),
     session: Session = Depends(get_session)
 ):
@@ -513,6 +526,9 @@ def read_contracts(
         
     if duration:
         query = query.where(Contract.duration == duration)
+        
+    if category:
+        query = query.where(Contract.category == category)
     
     # Admin-only filter by creator
     if created_by and (current_user.role == UserRole.SUPER_ADMIN or current_user.role == UserRole.ADMIN):
@@ -1222,3 +1238,33 @@ def delete_contract(
     session.delete(contract)
     session.commit()
     return {"ok": True}
+
+def reconcile_contracts(session: Session):
+    """
+    Tự động hoàn thành các hợp đồng đã hết hạn và giải phóng nhân viên.
+    Chỉ áp dụng cho các hợp đồng đang ở trạng thái ACTIVE.
+    """
+    now = datetime.now()
+    # Tìm các hợp đồng ACTIVE có end_date đã qua
+    query = select(Contract).where(
+        Contract.status == ContractStatus.ACTIVE,
+        Contract.end_date != None,
+        Contract.end_date < now
+    )
+    
+    expired_contracts = session.exec(query).all()
+    count = 0
+    for contract in expired_contracts:
+        contract.status = ContractStatus.COMPLETED
+        # Giải phóng người lao động nếu có
+        if contract.laborer_id:
+            laborer = session.get(Laborer, contract.laborer_id)
+            if laborer:
+                laborer.status = LaborerStatus.AVAILABLE
+                session.add(laborer)
+        session.add(contract)
+        count += 1
+    
+    if count > 0:
+        session.commit()
+    return count
